@@ -1,0 +1,937 @@
+"""Memory service: search, pages, rules, facts, answer cache and profile on top of FleetMemory.
+
+FleetMemory (fleet.py) is the retrieval and write core. This layer adds:
+
+  - one lock for the whole process, so concurrent MCP calls never interleave index updates
+  - private pages: `private: true` in front matter, or anything under wiki/private/, is readable
+    only by its owner (search in other scopes drops it, memory_get refuses it)
+  - index-first search (mode="index"): short rows with a ref; get(ref) fetches the full chunk
+  - rules with validity windows: rule_add writes wiki/rules/rule-<id>.md (Markdown stays the source
+    of truth) plus a derived row; a write-time check returns active rules that look like conflicts;
+    `supersedes` closes the old rule (valid_to + superseded_by) and rewrites only its front matter.
+    Superseded rules are hidden from search unless asked for. Nothing is deleted.
+  - facts with history and support: fact_record keeps every value with its dates, evidence quotes
+    and a support count; fact_current returns the newest value and the history.
+  - answer cache: after a real search an agent saves (question, answer, source pages); cache_lookup
+    finds earlier questions close in meaning and returns their answers with sources. An entry is
+    dropped when any source page changed (sha256) or vanished, or when it is older than its TTL.
+    Entries are per agent; the caller confirms the cached question really is its question.
+  - profile: persona_get serves <root>/.persona/user/PERSONA.md and SOUL.md (the same for every agent),
+    soul_get the caller's own <root>/.persona/agents/<agent>/SOUL.md. The user edits these files by hand;
+    files over the line or byte cap are refused, not truncated.
+
+Identity is the `agent` given when a handle opens (stdio: the --agent flag; HTTP: the access token).
+No method here accepts a caller identity as an argument.
+"""
+from __future__ import annotations
+
+import calendar
+import datetime
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+
+from .fleet import LOCK, Denied, FleetMemory, embed
+from .vault import _inside, is_page_rel, list_pages, page_file, pages_dir, raw_dir, safe_page_file, special_file, vault_dir
+
+CONFLICT_SIM = 0.80        # default; mcp_bench.py conflicts reports precision/recall per threshold
+DUPLICATE_SIM = 0.97       # a rule this close to an active one is the same rule: support += 1
+SNIPPET = 200
+GET_CAP = 20000
+CACHE_TTL_DAYS = 1
+CACHE_MIN_SIM = 0.70     # candidates below this are not returned; the caller still confirms each
+CACHE_MAX_PAGES = 12
+SECTION_CAP = 3000       # characters of the heading section returned around a full-mode hit
+SECTIONS_TOTAL = 16000   # all sections of one search together
+SEARCH_CACHE_K = 2       # cached answers returned with an own-scope search
+CACHE_ALONE_SIM = 0.92   # a fresh cached answer this close is returned alone, without passages (Dec 2 fix):
+                         # on the Nov 26 reworded set no wrong entry reached 0.87 (max 0.870) and no twin 0.92
+HEADING = re.compile(r"^(#{1,6})\s", re.M)
+FENCE = re.compile(r"^ {0,3}(```|~~~)", re.M)
+PERSONA_MAX_LINES = 40         # per served file; the builder enforces the same cap
+PERSONA_MAX_BYTES = 6000
+SOURCE_MAX_BYTES = 50_000_000
+LINK = re.compile(r"\[\[([^\]\n]+?)\]\]")
+CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
+LIST_LINE = re.compile(r"\s*(?:>\s?)*\s*(?:[-*+]\s|\d+\.\s|\|)")     # also inside a > callout
+QUOTE = re.compile(r"\s*(?:>\s?)+")
+HOME = Path.home()
+FRONT = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n", re.S)
+
+
+def front_matter(text: str) -> dict:
+    m = FRONT.match((text or "").lstrip("\ufeff \t\r\n"))     # a BOM or blank lines must not hide the flag
+    out = {}
+    if m:
+        for line in m.group(1).splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                out[k.strip().lower()] = v.strip()
+    return out
+
+
+PRIVATE_KEY = re.compile(r"^\s*private\s*:(.*)$", re.I)
+FALSE_VALUES = {"false", "no", "0", "off"}
+
+
+def is_private(rel: str, text: str | None) -> bool:
+    """Fail closed. Private when the path is under wiki/private/ (any letter case: macOS disks ignore case), or
+    when any `private:` line appears near the top of the page (before the first heading, at most 40 lines)
+    with a value that is not clearly false. Blank, multi-line, list, quoted or commented values count as private."""
+    parts = [x.lower() for x in rel.replace("\\", "/").split("/") if x not in ("", ".")]
+    if len(parts) > 2 and parts[0] == "wiki" and parts[1] == "private":
+        return True
+    for line in (text or "").lstrip("\ufeff").splitlines()[:40]:
+        if line.startswith("# "):
+            break
+        m = PRIVATE_KEY.match(line)
+        if m and m.group(1).split("#")[0].strip(" '\"[]").lower() not in FALSE_VALUES:
+            return True
+    return False
+
+
+class MemoryService:
+    def __init__(self, root: Path | str, agent: str):
+        self.root, self.agent = Path(root), agent
+        self.mem = FleetMemory(self.root, agent)      # raises on an unknown namespace
+
+    # ---------- storage for rules and facts (derived rows; rules mirror Markdown) ----------
+    def _db(self) -> sqlite3.Connection:
+        con = sqlite3.connect(self.root / ".index" / "memservice.db", timeout=30)
+        con.execute("create table if not exists rule(id integer primary key, ns text, page text, text text, "
+                    "source text, created real, valid_to real, superseded_by integer, support integer default 1, "
+                    "evidence text default '[]', vec blob)")
+        try:                                          # rule privacy (added after the first schema)
+            con.execute("alter table rule add column private integer default 0")
+        except sqlite3.OperationalError:
+            pass
+        con.execute("create table if not exists fact(id integer primary key, ns text, key text, value text, "
+                    "as_of text, valid_to text, support integer default 1, evidence text default '[]', created real)")
+        con.execute("create table if not exists persona_proposal(id integer primary key, ns text, target text, "
+                    "claim text, evidence text, created real)")
+        con.execute("create table if not exists search_cache(id integer primary key, ns text, question text, "
+                    "answer text, sources text, created real, expires real, hits integer default 0, vec blob)")
+        return con
+
+    def _private(self, ns: str, rel: str, text: str | None) -> bool:
+        """is_private on the page as named and on the real file behind it (a symlink to a private page is
+        private; a link that leaves the agent's wiki is refused as private)."""
+        if is_private(rel, text):
+            return True
+        wiki = pages_dir(self.root, ns).resolve()
+        real = page_file(self.root, ns, rel).resolve()
+        if not real.is_relative_to(wiki) and real.exists():
+            return True
+        return real.exists() and is_private("wiki/" + real.relative_to(wiki).as_posix(), text)
+
+    def _page_text(self, ns: str, rel: str) -> str | None:
+        if not is_page_rel(self.root, ns, rel):
+            return None
+        try:
+            p = safe_page_file(self.root, ns, rel)
+        except PermissionError:
+            return None
+        return p.read_text(errors="replace") if p.is_file() else None
+
+    def _hidden_pages(self, ns: str) -> set[str]:
+        """Superseded rule pages of a namespace (hidden from search by default)."""
+        con = self._db()
+        rows = con.execute("select page from rule where ns = ? and valid_to is not null", (ns,)).fetchall()
+        con.close()
+        return {r[0] for r in rows}
+
+    # ---------- read ----------
+    @staticmethod
+    def _section(page_text: str, chunk: str) -> str:
+        """The heading section of page_text that holds chunk (capped around the chunk), or "" if not found."""
+        paras = [p.strip() for p in re.split(r"\n\s*\n", chunk) if p.strip()]
+        if not paras:
+            return ""
+        pos = page_text.find(chunk)
+        if pos < 0 or page_text.find(chunk, pos + 1) >= 0:      # not verbatim, or repeated: anchor on the ends
+            first, last = paras[0][:120], paras[-1][-120:]
+            starts = [m.start() for m in re.finditer(re.escape(first), page_text)]
+            ends = {st: page_text.find(last, st) for st in starts}
+            fits = [st for st in starts if ends[st] >= 0 and ends[st] - st <= 2 * len(chunk) + 200]
+            if not fits:
+                return ""
+            # the occurrence whose last paragraph follows closest; a tie means the chunk itself repeats: ambiguous
+            best = min(fits, key=lambda st: ends[st] - st)
+            if sum(1 for st in fits if ends[st] - st == ends[best] - best) > 1:
+                return ""
+            pos = best
+        end_chunk = pos + len(chunk)
+        mid = pos + len(chunk) // 2                       # the heading over most of the chunk, not its first line
+        fences = [m.start() for m in FENCE.finditer(page_text)]
+        inside = lambda at: sum(1 for f in fences if f < at) % 2 == 1      # a "# comment" in a code block
+        heads = [(m.start(), len(m.group(1))) for m in HEADING.finditer(page_text) if not inside(m.start())]
+        before = [h for h in heads if h[0] <= mid]
+        start, level = before[-1] if before else (0, 0)
+        stop = next((h[0] for h in heads if h[0] > max(start, pos) and h[0] >= mid and (level == 0 or h[1] <= level)),
+                    len(page_text))
+        start, stop = min(start, pos), max(stop, min(end_chunk, len(page_text)))   # always covers the chunk
+        if stop - start > SECTION_CAP:                    # long section: a window around the chunk
+            room = max(0, SECTION_CAP - len(chunk))
+            start = max(start, pos - room // 2)
+            stop = min(stop, start + SECTION_CAP)
+        return page_text[start:stop].strip()
+
+    def _add_sections(self, hits: list[dict]):
+        """Give each full-mode hit the heading section around it; a later hit whose passage lies inside a section
+        already shown gets `same_section_as` instead, and sections stop once SECTIONS_TOTAL characters are used."""
+        shown, used = [], 0
+        for i, h in enumerate(hits):
+            core = re.sub(r"\A(?:#{1,6}\s[^\n]*\n+)+", "", h["text"]).strip() or h["text"]   # minus heading lines
+            j = next((j for j, sec in shown if hits[j]["ns"] == h["ns"] and hits[j]["page"] == h["page"]
+                      and core in sec), None)
+            if j is not None:
+                h["same_section_as"] = j
+                continue
+            sec = self._section(self._page_text(h["ns"], h["page"]) or "", h["text"])
+            if not sec or len(sec) <= len(h["text"]) + 40 or used + len(sec) > SECTIONS_TOTAL:
+                continue
+            shown.append((i, sec))
+            used += len(sec)
+            h["section"] = sec
+
+    def search(self, query: str, scope="own", mode: str = "full", k: int = 8,
+               include_superseded: bool = False, sections: bool = True, cached: bool = True) -> dict:
+        """Hybrid search. Full mode adds each hit's heading section (sections=True). An own-scope search also
+        returns earlier cached answers to questions close in meaning (cached=True) and, when a cached answer's
+        source pages changed, the old answer with the changed pages to check (never as an answer)."""
+        if mode not in ("full", "index"):
+            raise ValueError("mode is 'full' or 'index'")
+        extra = {}
+        if cached and scope == "own" and (query or "").strip():
+            try:                                      # the cache is a bonus: search works without it
+                c = self.cache_lookup(query, k=SEARCH_CACHE_K)
+                extra = {"cached": c["candidates"], **({"outdated": c["outdated"]} if c["outdated"] else {})}
+            except Exception as e:
+                extra = {"cached": [], "cache_error": f"{type(e).__name__}: {e}"[:200]}
+            top = (extra.get("cached") or [None])[0]
+            if top and top["similarity"] >= CACHE_ALONE_SIM and not extra.get("outdated"):
+                # a strong, fresh hit: send it alone so a repeat costs one small result, not 16,000 characters
+                return {"mode": mode, "cache_only": True, "cached": [top], ("hits" if mode == "full" else "rows"): [],
+                        "miss": False, "note": "a cached answer to a question very close to yours; use it only if its "
+                                "cached_question asks the same thing, else search again with cached=false"}
+        with LOCK:
+            # ask for more than needed, then drop private pages of other agents and superseded rules
+            # (fetch again with a bigger pool if filtering left a namespace short)
+            for mult in (3, 12):
+                r = self.mem.search(query, scope=scope, k=k * mult, per_ns=3 * mult)
+                hidden = {ns: (set() if include_superseded else self._hidden_pages(ns)) for ns in r["namespaces"]}
+                per_ns_cap = k if len(r["namespaces"]) == 1 else 3
+                fetched = k * mult if len(r["namespaces"]) == 1 else 3 * mult
+                kept, count, raw = [], {}, {}
+                for h in r["hits"]:
+                    ns = h["ns"]
+                    raw[ns] = raw.get(ns, 0) + 1
+                    if h["page"] in hidden[ns]:
+                        continue
+                    if ns != self.agent and self._private(ns, h["page"], self._page_text(ns, h["page"])):
+                        continue
+                    if count.get(ns, 0) >= per_ns_cap:
+                        continue
+                    count[ns] = count.get(ns, 0) + 1
+                    kept.append(h)
+                short = [ns for ns in r["namespaces"] if count.get(ns, 0) < per_ns_cap and raw.get(ns, 0) >= fetched]
+                if not short:
+                    break
+            if mode == "index":
+                rows = []
+                for h in kept:
+                    cid = self._chunk_id(h)
+                    rows.append({"ref": f"{h['ns']}:{h['page']}#{cid}", "ns": h["ns"], "page": h["page"],
+                                 "title": h["title"], "snippet": " ".join(h["text"].split())[:SNIPPET],
+                                 "score": h["score"]})
+                return {"mode": "index", "rows": rows, "namespaces": r["namespaces"], "ms": r["ms"],
+                        "miss": not rows, **extra, **self._building(r)}
+            if sections:
+                self._add_sections(kept)
+            return {"mode": "full", "hits": kept, "namespaces": r["namespaces"], "ms": r["ms"], "miss": not kept,
+                    **extra, **self._building(r)}
+
+    @staticmethod
+    def _building(r: dict) -> dict:
+        return {key: r[key] for key in ("vectors_building", "vector_errors") if r.get(key)}
+
+    def _chunk_id(self, h: dict) -> int:
+        idx = self.mem.index(h["ns"]).load()
+        for i, c in enumerate(idx.chunks):
+            if c["alive"] and c["page"] == h["page"] and c["text"] == h["text"]:
+                return i
+        return -1
+
+    def get(self, ref: str) -> dict:
+        """ref: 'wiki/x.md' (own), 'ns:wiki/x.md', or 'ns:wiki/x.md#<chunk>' from an index-mode row."""
+        head = ref.split(":", 1)[0]
+        ns, rest = (ref.split(":", 1) if ":" in ref and "/" not in head else (self.agent, ref))
+        page, _, cid = rest.partition("#")
+        if ns not in self.mem.namespaces():
+            raise ValueError(f"unknown namespace: {ns}")
+        if not is_page_rel(self.root, ns, page):
+            raise ValueError("pages are wiki/**.md (not index.md, log.md, CLAUDE.md or dot-folders)")
+        with LOCK:
+            text = self._page_text(ns, page)
+            if ns != self.agent:
+                if not self.mem._allowed(ns, "read"):
+                    raise Denied(f"{self.agent} may not read {ns}")
+                if self._private(ns, page, text):
+                    raise Denied(f"{ns}:{page} is private")
+            if text is None:
+                raise KeyError(f"no page {ns}:{page}")
+            if cid:
+                idx = self.mem.index(ns).load()
+                i = int(cid)
+                if not (0 <= i < len(idx.chunks)) or idx.chunks[i]["page"] != page or not idx.chunks[i]["alive"]:
+                    raise KeyError(f"stale ref {ref}")
+                return {"ref": ref, "ns": ns, "page": page, "text": idx.chunks[i]["text"]}
+            return {"ref": ref, "ns": ns, "page": page, "text": text[:GET_CAP], "truncated": len(text) > GET_CAP}
+
+    # ---------- write ----------
+    def write(self, page: str, text: str) -> dict:
+        with LOCK:
+            return self.mem.write(page, text)
+
+    def propose(self, target: str, page: str, text: str) -> dict:
+        if target == self.agent:
+            raise ValueError("use memory_write for your own wiki")
+        with LOCK:
+            return self.mem.write(page, text, ns=target)
+
+    def pending(self) -> list[dict]:
+        with LOCK:
+            return self.mem.pending()
+
+    def review(self, pid: int, accept: bool) -> dict:
+        with LOCK:
+            return self.mem.review(pid, accept)
+
+    # ---------- rules ----------
+    def _rule_md(self, rid: int, text: str, source: str, created: float, valid_to: float | None,
+                 superseded_by: int | None, support: int, evidence: list, private: bool = False) -> str:
+        fm = [f"rule_id: {rid}", f"source: {source}", f"created: {time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(created))}",
+              f"valid_to: {'' if valid_to is None else time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(valid_to))}",
+              f"superseded_by: {'' if superseded_by is None else superseded_by}", f"support: {support}"]
+        if private:
+            fm.append("private: true")
+        ev = "".join(f"- {e}\n" for e in evidence)
+        return "---\n" + "\n".join(fm) + "\n---\n" + f"# Rule {rid}\n\n{text}\n\n## Sources\n\n{ev or '- ' + source + chr(10)}"
+
+    def _write_rule_page(self, con, rid: int):
+        ns, page, text, source, created, valid_to, sup, support, evidence, private = con.execute(
+            "select ns, page, text, source, created, valid_to, superseded_by, support, evidence, private from rule "
+            "where id = ?", (rid,)).fetchone()
+        if not private and page and is_private(page, self._page_text(ns, page)):   # flag added by hand in the page
+            private = 1
+            con.execute("update rule set private = 1 where id = ?", (rid,)); con.commit()
+        self.mem._apply(ns, page, self._rule_md(rid, text, source, created, valid_to, sup, support,
+                                                json.loads(evidence), bool(private)), author=self.agent)
+
+    def rule_check(self, text: str, threshold: float = CONFLICT_SIM) -> list[dict]:
+        """Active rules of the caller's namespace similar enough to `text` to be a possible conflict."""
+        with LOCK:
+            v = embed([text])[0]
+            con = self._db()
+            rows = con.execute("select id, text, vec, support from rule where ns = ? and valid_to is null",
+                               (self.agent,)).fetchall()
+            con.close()
+        out = []
+        for rid, rtext, blob, support in rows:
+            sim = float(np.frombuffer(blob, dtype="float32") @ v)
+            if sim >= threshold:
+                out.append({"id": rid, "text": rtext, "similarity": round(sim, 3), "support": support})
+        return sorted(out, key=lambda x: -x["similarity"])
+
+    def rule_add(self, text: str, source: str, supersedes: list[int] | None = None,
+                 threshold: float = CONFLICT_SIM, private: bool = False) -> dict:
+        """Rule pages are ordinary wiki pages: agents allowed to read this wiki can see them unless private."""
+        if not text.strip() or not source.strip():
+            raise ValueError("a rule needs text and a source")
+        with LOCK:
+            cands = self.rule_check(text, threshold)
+            con = self._db()
+            dup = next((c for c in cands if c["similarity"] >= DUPLICATE_SIM), None)
+            if dup and not supersedes:                    # same rule again: more support, no new row
+                ev = json.loads(con.execute("select evidence from rule where id = ?", (dup["id"],)).fetchone()[0])
+                ev.append(source)
+                con.execute("update rule set support = support + 1, evidence = ? where id = ?", (json.dumps(ev), dup["id"]))
+                con.commit()
+                self._write_rule_page(con, dup["id"])
+                con.close()
+                return {"status": "duplicate", "id": dup["id"], "support": dup["support"] + 1, "conflicts": []}
+            now = time.time()
+            cur = con.execute("insert into rule(ns, page, text, source, created, evidence, vec, private) "
+                              "values (?,?,?,?,?,?,?,?)",
+                              (self.agent, "", text.strip(), source.strip(), now, json.dumps([source.strip()]),
+                               embed([text])[0].astype("float32").tobytes(), int(private)))
+            rid = cur.lastrowid
+            con.execute("update rule set page = ? where id = ?", (f"wiki/rules/rule-{rid}.md", rid))
+            closed = []
+            for old in supersedes or []:
+                row = con.execute("select ns, valid_to from rule where id = ?", (old,)).fetchone()
+                if not row or row[0] != self.agent:
+                    con.rollback(); con.close()
+                    raise Denied(f"rule {old} is not one of {self.agent}'s rules")
+                if row[1] is None:
+                    con.execute("update rule set valid_to = ?, superseded_by = ? where id = ?", (now, rid, old))
+                    closed.append(old)
+            con.commit()
+            self._write_rule_page(con, rid)
+            for old in closed:
+                self._write_rule_page(con, old)
+            con.close()
+            conflicts = [c for c in cands if c["id"] not in closed]
+            return {"status": "added", "id": rid, "page": f"wiki/rules/rule-{rid}.md", "superseded": closed,
+                    "conflicts": conflicts}
+
+    def rules(self, include_superseded: bool = False) -> list[dict]:
+        con = self._db()
+        q = "select id, text, source, created, valid_to, superseded_by, support from rule where ns = ?"
+        rows = con.execute(q + ("" if include_superseded else " and valid_to is null") + " order by id",
+                           (self.agent,)).fetchall()
+        con.close()
+        return [{"id": i, "text": t, "source": s, "created": c, "valid_to": v, "superseded_by": sb, "support": n}
+                for i, t, s, c, v, sb, n in rows]
+
+    def rebuild_rules(self) -> int:
+        """Re-derive the rule rows of this namespace from wiki/rules/*.md (Markdown is the source of truth)."""
+        with LOCK:
+            con = self._db()
+            con.execute("delete from rule where ns = ?", (self.agent,))
+            n = 0
+            for p in sorted((pages_dir(self.root, self.agent) / "rules").glob("rule-*.md")):
+                t = p.read_text()
+                fm = front_matter(t)
+                rest = t[FRONT.match(t).end():]
+                body, _, srcs = rest.split("\n\n", 1)[1].rpartition("\n\n## Sources\n\n")  # after "# Rule N"
+                body = body.strip()
+                ev = [l[2:] for l in srcs.splitlines() if l.startswith("- ")]
+                ts = lambda s: calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%S")) if s else None   # stored as UTC
+                con.execute("insert into rule(id, ns, page, text, source, created, valid_to, superseded_by, support, "
+                            "evidence, vec, private) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (int(fm["rule_id"]), self.agent, f"wiki/rules/{p.name}", body, fm["source"],
+                             ts(fm["created"]), ts(fm["valid_to"]), int(fm["superseded_by"]) if fm["superseded_by"] else None,
+                             int(fm["support"]), json.dumps(ev), embed([body])[0].astype("float32").tobytes(),
+                             int(is_private(f"wiki/rules/{p.name}", t))))
+                n += 1
+            con.commit(); con.close()
+            return n
+
+    # ---------- facts ----------
+    def fact_record(self, key: str, value: str, source: str, as_of: str, quote: str = "") -> dict:
+        """Record a value for `key` dated `as_of` (YYYY-MM-DD).
+        - same value and date as a stored row, or a repeat of the current value: support + 1 (an earlier date for
+          the current value moves its start back);
+        - otherwise a new row. Validity windows are then recomputed from the dates: each row is valid until the
+          next row's as_of, so a late older value lands in history without overlapping its neighbours."""
+        if not (isinstance(as_of, str) and as_of.isascii() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", as_of)):
+            raise ValueError("as_of is YYYY-MM-DD")
+        try:
+            datetime.date.fromisoformat(as_of)
+        except ValueError:
+            raise ValueError(f"as_of is not a real date: {as_of}") from None
+        if not source.strip():
+            raise ValueError("a fact needs a source")
+        ev = {"source": source, "quote": quote, "as_of": as_of}
+        norm = lambda x: x.strip().lower()
+        with LOCK:
+            con = self._db()
+            rows = con.execute("select id, value, as_of, evidence, valid_to from fact where ns = ? and key = ? "
+                               "order by as_of, id", (self.agent, key)).fetchall()
+            cur = next((r for r in rows if r[4] is None), None)
+            same = next((r for r in rows if norm(r[1]) == norm(value) and r[2] == as_of), None)
+            if same is None and cur and norm(cur[1]) == norm(value) and \
+                    not any(r[2] < cur[2] and r[2] >= as_of for r in rows if r[0] != cur[0]):
+                same = cur                                  # repeat of the current value (no other value in between)
+            if same:
+                con.execute("update fact set support = support + 1, evidence = ?, as_of = min(as_of, ?) where id = ?",
+                            (json.dumps(json.loads(same[3]) + [ev]), as_of, same[0]))
+                status, new_id = "supported", same[0]
+            else:
+                new_id = con.execute("insert into fact(ns, key, value, as_of, evidence, created) values (?,?,?,?,?,?)",
+                                     (self.agent, key, value, as_of, json.dumps([ev]), time.time())).lastrowid
+                status = None
+            ordered = con.execute("select id, as_of from fact where ns = ? and key = ? order by as_of, id",
+                                  (self.agent, key)).fetchall()
+            for (rid, _), nxt in zip(ordered, ordered[1:] + [None]):
+                con.execute("update fact set valid_to = ? where id = ?", (nxt[1] if nxt else None, rid))
+            if status is None:
+                status = "new" if not rows else ("updated" if ordered[-1][0] == new_id else "history")
+            con.commit(); con.close()
+        return {"status": status, **self.fact_current(key)}
+
+    # ---------- ingest: sources, page edits, index, log, checks (own wiki only) ----------
+    def _raw(self) -> Path:
+        return raw_dir(self.root, self.agent)
+
+    def _source_rel(self, path: str) -> Path:
+        if not isinstance(path, str) or not path or path.startswith("/") or "\\" in path:
+            raise ValueError("source paths are relative to raw/, e.g. papers/2401.00001.md")
+        parts = path.split("/")
+        if any(x in ("", ".", "..") or x.startswith(".") for x in parts):
+            raise ValueError("source paths are relative to raw/, without '..' or dot-folders")
+        return Path(*parts)
+
+    def _readable_source(self, from_file: str) -> Path:
+        """from_file may name a file the agent downloaded: under ~/Downloads, ~/Desktop, ~/Documents, the system
+        temp folder or a folder listed in AGENTMEMORY_SOURCE_DIRS (os.pathsep-separated), never inside a dot-folder
+        (secrets, tokens, agent state), never in the memory root or in a vault it links to (other agents' pages,
+        private notes and souls go through memory_get, which enforces the rules). Paths compare case-insensitively."""
+        f = Path(from_file).expanduser()
+        if not f.is_absolute():
+            raise ValueError("from_file must be an absolute path")
+        real = f.resolve()
+        if not real.is_file():
+            raise ValueError("from_file must be an existing file")
+
+        def under(base: Path):
+            a, b = str(real).casefold(), str(base.resolve()).casefold().rstrip("/")
+            return tuple(x for x in a[len(b):].split("/") if x) if a == b or a.startswith(b + "/") else None
+
+        denied = [self.root] + [self.root / ns for ns in self.mem.namespaces()]
+        if any(under(d) is not None for d in denied):
+            raise Denied("from_file may not read the memory root or a vault; use memory_get for pages")
+        extra = [Path(x).expanduser() for x in os.environ.get("AGENTMEMORY_SOURCE_DIRS", "").split(os.pathsep) if x.strip()]
+        bases = [HOME / x for x in ("Downloads", "Desktop", "Documents")] + extra + \
+            [Path(tempfile.gettempdir()), Path("/tmp")]
+        rel = next((r for r in map(under, bases) if r is not None), None)
+        if rel is None:
+            raise Denied("from_file must be under ~/Downloads, ~/Desktop, ~/Documents, a temp folder or AGENTMEMORY_SOURCE_DIRS")
+        if any(x.startswith(".") for x in rel):
+            raise Denied("from_file may not read dot-folders")
+        return real
+
+    def source_add(self, path: str, text: str | None = None, from_file: str | None = None) -> dict:
+        """File a source in raw/<path>. Sources are immutable: the same content again is a no-op, different
+        content at an existing path is refused, and content already filed elsewhere in raw/ is reported."""
+        if (text is None) == (from_file is None):
+            raise ValueError("give exactly one of text or from_file")
+        if from_file is not None:
+            f = self._readable_source(from_file)
+            if f.stat().st_size > SOURCE_MAX_BYTES:
+                raise ValueError(f"source over {SOURCE_MAX_BYTES} bytes")
+            data = f.read_bytes()
+        else:
+            if not text.strip():
+                raise ValueError("text is empty (raw/ is immutable, so an empty source would block the path)")
+            data = text.encode()
+            if len(data) > SOURCE_MAX_BYTES:
+                raise ValueError(f"source over {SOURCE_MAX_BYTES} bytes")
+        rel = self._source_rel(path)
+        sha = hashlib.sha256(data).hexdigest()
+        with LOCK:
+            raw = self._raw()
+            dest = raw / rel
+            if not _inside(dest, raw):
+                raise Denied("raw/ paths may not go through links")
+            if dest.exists():
+                if hashlib.sha256(dest.read_bytes()).hexdigest() == sha:
+                    return {"status": "exists", "path": f"raw/{rel.as_posix()}", "sha256": sha}
+                raise Denied(f"raw/{rel.as_posix()} already exists with other content (sources are immutable)")
+            dup = self._source_shas().get(sha)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if not _inside(dest, raw):
+                raise Denied("raw/ paths may not go through links")
+            with open(dest, "xb") as fh:           # never overwrite, even in a race
+                fh.write(data)
+            return {"status": "filed", "path": f"raw/{rel.as_posix()}", "sha256": sha, "bytes": len(data),
+                    "same_content_as": dup}
+
+    def _source_files(self):
+        r = self._raw()
+        if not r.is_dir():
+            return
+        for dirpath, dirnames, filenames in __import__("os").walk(r, followlinks=False):
+            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            for fn in filenames:
+                f = Path(dirpath) / fn
+                if not fn.startswith(".") and f.is_file() and not f.is_symlink():
+                    yield "raw/" + f.relative_to(r).as_posix(), f
+
+    def _source_shas(self) -> dict[str, str]:
+        """sha256 -> first raw/ path, with a stat-keyed cache so a big raw/ is hashed once."""
+        cache_f = self.root / ".index" / f"{self.agent}.sources.json"
+        try:
+            cache = json.loads(cache_f.read_text())
+        except (OSError, ValueError):
+            cache = {}
+        new, out = {}, {}
+        for rel, f in self._source_files():
+            st = f.stat()
+            key = [st.st_mtime_ns, st.st_size]
+            old = cache.get(rel)
+            if old and old[:2] == key:
+                sha = old[2]
+            elif st.st_size <= SOURCE_MAX_BYTES:
+                sha = hashlib.sha256(f.read_bytes()).hexdigest()
+            else:
+                continue
+            new[rel] = key + [sha]
+            out.setdefault(sha, rel)
+        if new != cache:
+            tmp = cache_f.with_name(f".{cache_f.name}.tmp")
+            tmp.write_text(json.dumps(new))
+            os.replace(tmp, cache_f)
+        return out
+
+    def source_list(self, prefix: str = "", limit: int = 500) -> dict:
+        prefix = prefix[4:] if prefix.startswith("raw/") else prefix
+        files = sorted(({"path": rel, "bytes": f.stat().st_size} for rel, f in self._source_files()
+                        if rel[4:].startswith(prefix)), key=lambda x: x["path"])
+        return {"sources": files[:limit], "total": len(files), "truncated": len(files) > limit}
+
+    def source_get(self, path: str) -> dict:
+        rel = self._source_rel(path[4:] if path.startswith("raw/") else path)
+        f = self._raw() / rel
+        if not f.is_file() or not _inside(f, self._raw()):
+            raise KeyError(f"no source raw/{rel.as_posix()}")
+        data = f.read_bytes()
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return {"path": f"raw/{rel.as_posix()}", "binary": True, "bytes": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest()}
+        return {"path": f"raw/{rel.as_posix()}", "text": text[:GET_CAP], "truncated": len(text) > GET_CAP}
+
+    def wiki_list(self, prefix: str = "wiki/", limit: int = 3000) -> dict:
+        out = []
+        for rel, p in list_pages(self.root, self.agent):
+            if rel.startswith(prefix):
+                head = p.read_text(errors="replace")[:4000]
+                title = next((l[2:].strip() for l in head.splitlines() if l.startswith("# ")), rel)
+                out.append({"page": rel, "title": title, "bytes": p.stat().st_size})
+        return {"pages": out[:limit], "total": len(out), "truncated": len(out) > limit}
+
+    def wiki_rules(self) -> dict:
+        """The wiki's own CLAUDE.md (schema, page format, ingest workflow) and its index.md."""
+        out = {}
+        for name, f in (("claude_md", vault_dir(self.root, self.agent) / "CLAUDE.md"),
+                        ("index_md", special_file(self.root, self.agent, "index.md"))):
+            t = f.read_text(errors="replace") if f.is_file() else ""
+            out[name] = t[:GET_CAP]
+            out[name + "_truncated"] = len(t) > GET_CAP
+        return out
+
+    def page_patch(self, page: str, old: str, new: str) -> dict:
+        """Replace one exact, unique passage of an own page (like an editor's find-and-replace). Line endings and
+        bytes outside the passage are kept as they are."""
+        if not old:
+            raise ValueError("old must be a non-empty exact passage")
+        if not is_page_rel(self.root, self.agent, page):
+            raise ValueError(f"not a page: {page}")
+        with LOCK:
+            p = safe_page_file(self.root, self.agent, page)
+            if not p.is_file():
+                raise KeyError(f"no page {page}")
+            try:
+                text = p.read_bytes().decode("utf-8")
+            except UnicodeDecodeError as e:
+                raise ValueError(f"{page} is not UTF-8; edit it by hand") from e
+            n = text.count(old)
+            if n != 1:
+                raise ValueError(f"old passage found {n} times; it must match exactly once")
+            return self.mem.write(page, text.replace(old, new, 1))
+
+    # links: [[target]], [[target|alias]], [[target\|alias]] (in tables), [[target#heading]], [[target.md]]
+    @staticmethod
+    def _link_target(inner: str) -> str:
+        t = re.split(r"\\?\||#", inner, maxsplit=1)[0].strip().replace("\\", "")
+        t = t[:-3] if t.lower().endswith(".md") else t
+        return t[5:] if t.lower().startswith("wiki/") else t
+
+    def _resolver(self, rels: list[str]):
+        """Obsidian-style: a link names a page by its path, a path suffix, or its file name (if unique)."""
+        paths = {r[5:-3].lower(): r for r in rels}
+        by_stem: dict[str, list[str]] = {}
+        for r in rels:
+            by_stem.setdefault(Path(r).stem.lower(), []).append(r)
+
+        def resolve(target: str) -> list[str]:
+            t = target.strip("/").lower()
+            if t in paths:
+                return [paths[t]]
+            if "/" not in t:
+                return by_stem.get(t, [])
+            return [r for p, r in paths.items() if p.endswith("/" + t)]
+        return resolve
+
+    @staticmethod
+    def _read_lines(f: Path):
+        """Lines split on newline only (other separators inside a line are content), and the file's line ending."""
+        if not f.is_file():
+            return [], "\n"
+        try:
+            t = f.read_bytes().decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise ValueError(f"{f.name} is not UTF-8; fix it by hand") from e
+        nl = "\r\n" if "\r\n" in t else "\n"
+        t = t.replace("\r\n", "\n").rstrip("\n")
+        return (t.split("\n") if t else []), nl
+
+    @staticmethod
+    def _write_lines(f: Path, lines, nl: str):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f".{f.name}.tmp")
+        tmp.write_bytes((nl.join(lines) + nl).encode())
+        os.replace(tmp, f)
+
+    def index_update(self, page: str, line: str, section: str = "") -> dict:
+        """Add or replace the index.md entry for a page. `line` is one line (a list item or a table row) whose
+        first link names the page ([[slug]], [[folder/slug]] or [[folder/slug|alias]]). The existing entry is the
+        list item or table row whose first link names that page; prose lines are never touched. With no entry,
+        the line goes at the end of `section` (heading text) or of the file."""
+        if not isinstance(line, str) or len(line.strip().splitlines()) != 1:
+            raise ValueError("line must be exactly one line")
+        line = line.strip()
+        if not is_page_rel(self.root, self.agent, page):
+            raise ValueError(f"not a page: {page}")
+        rels = [r for r, _ in list_pages(self.root, self.agent)]
+        if page not in rels:
+            rels.append(page)
+        resolve = self._resolver(rels)
+        first = LINK.search(line)
+        if not first or resolve(self._link_target(first.group(1))) != [page]:
+            raise ValueError(f"the line's first link must name {page} unambiguously, e.g. [[{page[5:-3]}]]")
+        if not LIST_LINE.match(line):
+            line = "- " + line
+        with LOCK:
+            f = special_file(self.root, self.agent, "index.md")
+            lines, nl = self._read_lines(f)
+            lines = lines or ["# Index", ""]
+            hits = []
+            for i, l in enumerate(lines):
+                m = LINK.search(l)
+                if LIST_LINE.match(l) and m and resolve(self._link_target(m.group(1))) == [page]:
+                    hits.append(i)
+            if len(hits) > 1:
+                raise ValueError(f"index.md has {len(hits)} entries for {page} (lines "
+                                 f"{', '.join(str(i + 1) for i in hits)}); fix them by hand")
+            if hits:
+                q = QUOTE.match(lines[hits[0]])
+                if q and not QUOTE.match(line):              # keep the entry inside its callout
+                    line = q.group(0) + line
+                lines[hits[0]] = line
+                status = "replaced"
+            else:
+                at = len(lines)
+                if section:
+                    want = section.strip().lstrip("#").strip().lower()
+                    hs = [i for i, l in enumerate(lines) if l.startswith("#") and l.lstrip("#").strip().lower() == want]
+                    if not hs:
+                        raise ValueError(f"no heading {section!r} in index.md")
+                    at = next((i for i in range(hs[0] + 1, len(lines)) if lines[i].startswith("#")), len(lines))
+                    while at > hs[0] + 1 and not lines[at - 1].strip():
+                        at -= 1
+                lines.insert(at, line)
+                status = "added"
+            self._write_lines(f, lines, nl)
+            return {"status": status, "line": (hits[0] if hits else at) + 1,
+                    "file": f.relative_to(vault_dir(self.root, self.agent)).as_posix()}
+
+    def log_append(self, entry: str) -> dict:
+        """Append an entry to log.md. It must start with a '## [YYYY-MM-DD] <op> | <title>' line (a time after
+        the date, as in '## [2026-10-12 00:32] ...', is fine)."""
+        if not re.match(r"## \[\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?\] \S", entry or ""):
+            raise ValueError("entry must start with '## [YYYY-MM-DD] <op> | <title>'")
+        with LOCK:
+            f = special_file(self.root, self.agent, "log.md")
+            lines, nl = self._read_lines(f)
+            lines = (lines or ["# Log"]) + [""] + entry.strip("\n").replace("\r\n", "\n").split("\n")
+            self._write_lines(f, lines, nl)
+            return {"status": "appended", "file": f.relative_to(vault_dir(self.root, self.agent)).as_posix()}
+
+    def wiki_check(self, limit: int = 50) -> dict:
+        """Link and format checks: [[links]] that name no page, pages nothing links to (index.md counts), and,
+        when the wiki's CLAUDE.md asks for them, pages without '## Sources' or a '# ' title. Links in code,
+        links to attachments (.png, .svg, .pdf, .excalidraw ...) and to index/log/CLAUDE or raw/ files are fine."""
+        pages = list_pages(self.root, self.agent)
+        rels = [r for r, _ in pages]
+        resolve = self._resolver(rels)
+        vault = vault_dir(self.root, self.agent)
+        rules_f = vault / "CLAUDE.md"
+        rules = rules_f.read_text(errors="replace") if rules_f.is_file() else ""
+        need_sources = "## Sources" in rules
+        need_title = "# Page Title" in rules or "# Title" in rules
+        inbound = {r: 0 for r in rels}
+        no_sources, no_title, broken = [], [], []
+        idx = special_file(self.root, self.agent, "index.md")
+        texts = [(rel, p.read_text(errors="replace")) for rel, p in pages]
+        for src, t in texts + ([("index.md", idx.read_text(errors="replace"))] if idx.is_file() else []):
+            for m in LINK.finditer(CODE.sub("", t)):
+                target = self._link_target(m.group(1))
+                low = target.lower()
+                if not low:
+                    continue
+                hit = resolve(target)
+                suffix = Path(low).suffix[1:]
+                if hit:
+                    for r in hit:
+                        if r != src:
+                            inbound[r] += 1
+                elif (re.fullmatch(r"[a-z][a-z0-9]{0,9}", suffix) and suffix != "md") or Path(low).name in ("index", "log", "claude", "agents") \
+                        or low.startswith("raw/") or (".." not in low.split("/")
+                                                   and _inside(vault / (target + ".md"), vault)
+                                                   and (vault / (target + ".md")).is_file()):
+                    continue                                   # attachment, special file or source, not a page
+                else:
+                    broken.append({"page": src, "link": m.group(1)})
+        for rel, t in texts:
+            if need_sources and not re.search(r"^## Sources\s*$", t, re.M):
+                no_sources.append(rel)
+            if need_title and not (re.search(r"^# \S", t, re.M) or re.search(r"^title:", t[:2000], re.M)):
+                no_title.append(rel)
+        orphans = [r for r in rels if inbound[r] == 0]
+        problems = len(no_sources) + len(no_title) + len(broken) + len(orphans)
+        return {"pages": len(pages), "problems": problems, "ok": problems == 0,
+                "checks": {"sources": need_sources, "title": need_title, "links": True, "orphans": True},
+                "missing_sources": no_sources[:limit], "missing_title": no_title[:limit],
+                "broken_links": broken[:limit], "orphans": orphans[:limit]}
+
+    # ---------- search cache ----------
+    def _page_sha(self, rel: str) -> str | None:
+        """sha256 of one non-private Markdown page under the caller's wiki/, or None (missing, outside wiki/, private)."""
+        if not isinstance(rel, str) or not rel or "\\" in rel or rel.startswith("/"):
+            return None
+        rel = rel.split(":", 1)[1] if rel.startswith(self.agent + ":") else rel
+        if not is_page_rel(self.root, self.agent, rel):
+            return None
+        wiki = pages_dir(self.root, self.agent).resolve()
+        p = page_file(self.root, self.agent, rel).resolve()
+        if wiki not in p.parents or p.suffix != ".md" or not p.is_file():
+            return None
+        data = p.read_bytes()
+        if is_private("wiki/" + p.relative_to(wiki).as_posix(), data.decode("utf-8", "replace")):
+            return None                                # private pages never back a cache entry
+        return hashlib.sha256(data).hexdigest()
+
+    def cache_save(self, question: str, answer: str, pages: list[str], ttl_days: float = CACHE_TTL_DAYS) -> dict:
+        """Save one search result. Every source page must exist in the caller's own wiki; its hash is stored
+        so a later change to the page drops the entry. An identical question replaces its old entry."""
+        q, a = (question or "").strip(), (answer or "").strip()
+        if not q or not a:
+            raise ValueError("a cache entry needs a question and an answer")
+        if not pages or len(pages) > CACHE_MAX_PAGES:
+            raise ValueError(f"give 1 to {CACHE_MAX_PAGES} source pages")
+        if not 0 < ttl_days <= 90:
+            raise ValueError("ttl_days must be between 0 and 90")
+        srcs = []
+        for rel in dict.fromkeys(pages):
+            h = self._page_sha(rel)
+            if h is None:
+                raise ValueError(f"source page not found in your wiki: {rel}")
+            srcs.append({"page": rel.split(":", 1)[1] if rel.startswith(self.agent + ":") else rel, "sha": h})
+        now = time.time()
+        vec = embed([q])[0].astype("float32").tobytes()
+        with LOCK:
+            con = self._db()
+            con.execute("delete from search_cache where ns = ? and question = ?", (self.agent, q))
+            cid = con.execute("insert into search_cache(ns, question, answer, sources, created, expires, vec) "
+                              "values (?,?,?,?,?,?,?)", (self.agent, q, a, json.dumps(srcs), now,
+                                                         now + ttl_days * 86400, vec)).lastrowid
+            con.commit(); con.close()
+        return {"status": "saved", "id": cid, "pages": [s["page"] for s in srcs],
+                "expires": datetime.datetime.fromtimestamp(now + ttl_days * 86400, datetime.timezone.utc).strftime("%Y-%m-%d")}
+
+    def cache_lookup(self, question: str, k: int = 3, min_sim: float = CACHE_MIN_SIM) -> dict:
+        """Earlier questions close in meaning, with their answers and sources. Expired entries are deleted.
+        Entries whose source pages changed or vanished are deleted too and reported once in `outdated` (old answer
+        plus changed pages, at most k), never as an answer. With no entries the embedding model is not loaded."""
+        q = (question or "").strip()
+        if not q:
+            raise ValueError("empty question")
+        now = time.time()
+        con = self._db()
+        try:
+            empty = not con.execute("select 1 from search_cache where ns = ? limit 1", (self.agent,)).fetchone()
+        finally:
+            con.close()
+        if empty:
+            return {"candidates": [], "miss": True, "dropped_expired": 0, "dropped_stale": 0, "outdated": []}
+        v = embed([q])[0]                             # outside the lock: a model load does not stall other calls
+        with LOCK:
+            con = self._db()
+            rows = con.execute("select id, question, answer, sources, created, expires, vec from search_cache "
+                               "where ns = ?", (self.agent,)).fetchall()
+            scored = sorted(((float(np.frombuffer(r[6], dtype="float32") @ v), r) for r in rows),
+                            key=lambda x: -x[0])
+            out, expired, stale, outdated = [], 0, 0, []
+            for sim, (cid, cq, ca, srcs, created, expires, _) in scored:
+                if sim < min_sim or len(out) >= k:
+                    break
+                if expires <= now:
+                    con.execute("delete from search_cache where id = ?", (cid,)); expired += 1
+                    continue
+                src = json.loads(srcs)
+                changed = [s["page"] for s in src if self._page_sha(s["page"]) != s["sha"]]
+                if changed:
+                    if len(outdated) >= k:                # report at most k; the rest wait for a later lookup
+                        continue
+                    con.execute("delete from search_cache where id = ?", (cid,)); stale += 1
+                    outdated.append({"cached_question": cq, "old_answer": ca, "changed_pages": changed,
+                                     "unchanged_pages": [s["page"] for s in src if s["page"] not in changed],
+                                     "note": "source pages changed since this answer: read the changed pages "
+                                             "and check the answer before using it, then cache_save again"})
+                    continue
+                con.execute("update search_cache set hits = hits + 1 where id = ?", (cid,))
+                out.append({"id": cid, "cached_question": cq, "answer": ca, "pages": [s["page"] for s in src],
+                            "similarity": round(sim, 3), "age_days": round((now - created) / 86400, 2)})
+            con.commit(); con.close()
+        return {"candidates": out, "miss": not out, "dropped_expired": expired, "dropped_stale": stale,
+                "outdated": outdated}
+
+    def fact_current(self, key: str) -> dict:
+        con = self._db()
+        rows = con.execute("select value, as_of, valid_to, support, evidence from fact where ns = ? and key = ? "
+                           "order by as_of desc, id desc", (self.agent, key)).fetchall()
+        con.close()
+        hist = [{"value": v, "as_of": a, "valid_to": t, "support": s, "evidence": json.loads(e)} for v, a, t, s, e in rows]
+        current = next((h for h in hist if h["valid_to"] is None), None)
+        return {"key": key, "current": current, "history": hist, "miss": current is None}
+
+    # ---------- persona and soul (read-only files written by the offline builder) ----------
+    def _persona_file(self, *parts: str) -> dict:
+        p = self.root / ".persona"
+        for part in parts:
+            p = p / part
+        if not p.is_file():
+            return {"text": "", "lines": 0, "miss": True}
+        text = p.read_text(errors="replace")
+        n = len(text.splitlines())
+        if n > PERSONA_MAX_LINES or len(text.encode()) > PERSONA_MAX_BYTES:
+            raise ValueError(f"{'/'.join(parts)} is over the cap ({n} lines, {len(text.encode())} bytes); shorten it")
+        return {"text": text, "lines": n, "miss": False}
+
+    def persona_get(self) -> dict:
+        """The user's PERSONA.md and SOUL.md: the same for every agent."""
+        return {"persona": self._persona_file("user", "PERSONA.md"), "soul": self._persona_file("user", "SOUL.md")}
+
+    def soul_get(self) -> dict:
+        """The caller's own SOUL.md."""
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", self.agent) or self.agent.startswith("."):
+            raise ValueError("bad agent name")
+        return {"agent": self.agent, **self._persona_file("agents", self.agent, "SOUL.md")}
+
+    def persona_propose(self, target: str, claim: str, evidence: str) -> dict:
+        """Queue a claim about the user ("user") or the caller itself ("self") for the user to review.
+        It never edits a served file."""
+        if target not in ("user", "self"):
+            raise ValueError("target is 'user' or 'self'")
+        claim, evidence = (claim or "").strip(), (evidence or "").strip()
+        if not 10 <= len(claim) <= 300:
+            raise ValueError("claim must be 10-300 characters")
+        if not 5 <= len(evidence) <= 500:
+            raise ValueError("evidence must say where the claim comes from (5-500 characters)")
+        con = self._db()
+        with con:
+            pid = con.execute("insert into persona_proposal(ns, target, claim, evidence, created) values (?,?,?,?,?)",
+                              (self.agent, target, claim, evidence, time.time())).lastrowid
+        con.close()
+        return {"id": pid, "queued": True, "note": "queued for the user to review; files unchanged"}

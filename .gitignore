@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+# never commit memory data or tokens
+.index/
+tokens.json
+.agentmemorymcp/

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "agentmemorymcp",
+  "version": "0.1.0",
+  "description": "Persistent memory for Claude Code: a local MCP memory server with a Markdown wiki (or your Obsidian vault), semantic search, versioned facts and an answer cache. Everything stays on your machine.",
+  "author": {
+    "name": "Jose Carlos Sancho"
+  },
+  "homepage": "https://agentmemorymcp.com",
+  "license": "MIT",
+  "keywords": ["memory", "agent-memory", "mcp", "wiki", "obsidian", "knowledge-base", "rag"],
+  "userConfig": {
+    "memory_root": {
+      "type": "directory",
+      "title": "Memory folder",
+      "description": "Where agentmemorymcp keeps your wikis, indexes, facts and cache. Created on first use. Default: ~/.agentmemorymcp",
+      "default": "~/.agentmemorymcp"
+    },
+    "agent_name": {
+      "type": "string",
+      "title": "Agent name",
+      "description": "Name of the wiki this Claude Code uses inside the memory folder (letters, digits, '-', '_', '.'). Default: me",
+      "default": "me"
+    }
+  }
+}
