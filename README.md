@@ -18,34 +18,61 @@ rules, and a short profile of you. No cloud, no account, no API key, and the ser
 
 Website: https://agentmemorymcp.com
 
-## Install
+## Quick start (Claude Code, 2 minutes)
 
-Requirements: [uv](https://docs.astral.sh/uv/) (`curl -LsSf https://astral.sh/uv/install.sh | sh`), Python 3.10+
-(uv installs it if needed). The first run downloads a ~65 MB embedding model to `~/.cache/agentmemorymcp/models`.
+1. Install [uv](https://docs.astral.sh/uv/) if you don't have it:
 
-### Claude Code plugin
+   ```bash
+   curl -LsSf https://astral.sh/uv/install.sh | sh        # macOS / Linux
+   ```
 
+2. In Claude Code, add the plugin:
+
+   ```
+   /plugin marketplace add jcsancho/agentmemorymcp
+   /plugin install agentmemorymcp@agentmemorymcp
+   ```
+
+   Claude Code asks for a **memory folder** (press Enter for `~/.agentmemorymcp`) and an **agent name**
+   (Enter for `me`).
+
+3. Restart Claude Code. The first start installs the Python packages and downloads a ~65 MB embedding model
+   (to `~/.cache/agentmemorymcp/models`), so it can take a minute or two. Run `/mcp`: `agentmemory` should
+   say *connected*. If it says *failed*, wait a moment and reconnect from the same menu.
+
+4. Try it:
+
+   > Remember that the Plover launch is on 14 March 2027.
+
+   Then, in a new session:
+
+   > When is the Plover launch?
+
+That's it. Your notes are plain Markdown in `~/.agentmemorymcp/me/wiki/`; open them in any editor or in
+Obsidian. The plugin also adds an `agent-memory` skill that tells Claude when to search, save and cache.
+
+Requirements: macOS or Linux, Python 3.10+ (uv installs it for you), about 300 MB of disk for the packages
+and model. No API key, no account, nothing leaves your machine.
+
+## Other ways to install
+
+All of these run the same server; pick a different `--agent` name per tool if you want each to have its own
+wiki, or the same name to share one.
+
+<details>
+<summary><b>Claude Code without the plugin</b></summary>
+
+```bash
+claude mcp add agentmemory -- uvx --from git+https://github.com/jcsancho/agentmemorymcp agentmemorymcp serve --agent me
 ```
-/plugin marketplace add <owner>/agentmemorymcp
-/plugin install agentmemorymcp@agentmemorymcp
-```
 
-Or, on Claude Code 2.1.275 or later, in one step:
+</details>
 
-```
-/plugin install agentmemorymcp --marketplace <owner>/agentmemorymcp
-```
+<details>
+<summary><b>Codex CLI</b></summary>
 
-When installing, Claude Code asks for a **memory folder** (default `~/.agentmemorymcp`) and an **agent name**
-(default `me`). The first start installs the Python packages and downloads the model, which can take a
-minute or two: if `/mcp` shows the server as failed, wait and reconnect. Restart the session, then try: *"Remember that the Plover launch is on 14 March 2027"*, and in
-a new session *"When is the Plover launch?"*. The plugin also adds an `agent-memory` skill that tells Claude
-when to search, save and cache.
-
-### Codex CLI
-
-```
-codex mcp add agentmemory -- uvx --from git+https://github.com/<owner>/agentmemorymcp agentmemorymcp serve --agent codex
+```bash
+codex mcp add agentmemory -- uvx --from git+https://github.com/jcsancho/agentmemorymcp agentmemorymcp serve --agent codex
 ```
 
 or in `~/.codex/config.toml`:
@@ -53,34 +80,61 @@ or in `~/.codex/config.toml`:
 ```toml
 [mcp_servers.agentmemory]
 command = "uvx"
-args = ["--from", "git+https://github.com/<owner>/agentmemorymcp", "agentmemorymcp", "serve", "--agent", "codex"]
+args = ["--from", "git+https://github.com/jcsancho/agentmemorymcp", "agentmemorymcp", "serve", "--agent", "codex"]
 ```
 
-### Claude Desktop, Cursor and other MCP clients
+</details>
+
+<details>
+<summary><b>Claude Desktop, Cursor, Windsurf and other MCP clients</b></summary>
+
+Add this to the client's MCP config (Claude Desktop: *Settings → Developer → Edit Config*;
+Cursor: `~/.cursor/mcp.json`):
 
 ```json
 {
   "mcpServers": {
     "agentmemory": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/<owner>/agentmemorymcp", "agentmemorymcp", "serve", "--agent", "me"]
+      "args": ["--from", "git+https://github.com/jcsancho/agentmemorymcp", "agentmemorymcp", "serve", "--agent", "me"]
     }
   }
 }
 ```
 
-Once the package is on PyPI, `uvx agentmemorymcp serve --agent me` replaces the `--from git+…` form.
+If the client can't find `uvx`, use its full path (`which uvx`).
 
-### Claude Code without the plugin
+</details>
 
+<details>
+<summary><b>From a clone (for development)</b></summary>
+
+```bash
+git clone https://github.com/jcsancho/agentmemorymcp && cd agentmemorymcp
+uv run agentmemorymcp init --agent me      # optional: creates the folder and downloads the model now
+uv run agentmemorymcp serve --agent me     # stdio server; point your client at this command
 ```
-claude mcp add agentmemory -- uvx --from git+https://github.com/<owner>/agentmemorymcp agentmemorymcp serve --agent me
-```
+
+</details>
+
+### Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `/mcp` shows *failed* on the first start | the packages and model are still downloading; wait a minute and reconnect |
+| `uv: command not found` | install uv (step 1) and restart the terminal / app |
+| the agent never uses its memory | ask it to "check your memory", or make sure the `agent-memory` skill is enabled (`/plugin`) |
+| `source_add` refuses a file | it only reads `~/Downloads`, `~/Desktop`, `~/Documents` and the temp folder; add others with `AGENTMEMORY_SOURCE_DIRS` |
+
+### Uninstall
+
+`/plugin uninstall agentmemorymcp` (or remove the MCP entry from your client). Your notes stay in
+`~/.agentmemorymcp`; delete that folder and `~/.cache/agentmemorymcp` to remove everything.
 
 ## Use your existing notes
 
 ```
-uvx --from git+https://github.com/<owner>/agentmemorymcp agentmemorymcp init --agent notes --vault ~/Documents/MyVault
+uvx --from git+https://github.com/jcsancho/agentmemorymcp agentmemorymcp init --agent notes --vault ~/Documents/MyVault
 ```
 
 This links the folder (a symlink, nothing is copied) as the wiki of agent `notes` and builds the index. If the

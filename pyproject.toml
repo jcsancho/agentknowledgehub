@@ -28,6 +28,8 @@ agentmemorymcp = "agentmemorymcp.cli:main"
 
 [project.urls]
 Homepage = "https://agentmemorymcp.com"
+Repository = "https://github.com/jcsancho/agentmemorymcp"
+Issues = "https://github.com/jcsancho/agentmemorymcp/issues"
 
 [build-system]
 requires = ["hatchling>=1.26"]

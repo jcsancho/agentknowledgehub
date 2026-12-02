@@ -8,7 +8,15 @@
   },
   "homepage": "https://agentmemorymcp.com",
   "license": "MIT",
-  "keywords": ["memory", "agent-memory", "mcp", "wiki", "obsidian", "knowledge-base", "rag"],
+  "keywords": [
+    "memory",
+    "agent-memory",
+    "mcp",
+    "wiki",
+    "obsidian",
+    "knowledge-base",
+    "rag"
+  ],
   "userConfig": {
     "memory_root": {
       "type": "directory",
@@ -22,5 +30,6 @@
       "description": "Name of the wiki this Claude Code uses inside the memory folder (letters, digits, '-', '_', '.'). Default: me",
       "default": "me"
     }
-  }
+  },
+  "repository": "https://github.com/jcsancho/agentmemorymcp"
 }
