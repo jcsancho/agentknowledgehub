@@ -449,7 +449,10 @@ class FleetMemory:
             raise ValueError(f"unknown agent namespace: {agent}")
         (self.root / ".index").mkdir(parents=True, exist_ok=True)
         acl = self.root / ".index" / "acl.json"
-        self.acl = json.loads(acl.read_text()) if acl.exists() else {}
+        try:
+            self.acl = json.loads(acl.read_text()) if acl.exists() else {}
+        except (OSError, ValueError):
+            self.acl = {}                         # unreadable acl.json: closed, not a crash
 
     # ---- namespaces and policy ----
     def namespaces(self) -> list[str]:
