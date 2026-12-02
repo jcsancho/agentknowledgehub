@@ -67,7 +67,12 @@ def _write_new(p: Path, text: str):
 def ensure_root(root: Path, agent: str) -> Path:
     """Create what is missing for one agent; never overwrites a file. Returns the agent's folder."""
     root = Path(root).expanduser()
+    if agent.lower().endswith(".json"):
+        raise SystemExit(f"bad agent name {agent!r}: names ending in .json are reserved")
     (root / ".index").mkdir(parents=True, exist_ok=True)
+    clash = [p.name for p in root.iterdir() if p.name != agent and p.name.casefold() == agent.casefold()]
+    if clash:
+        raise SystemExit(f"agent {agent!r} differs from existing {clash[0]!r} only by case; use the same name")
     v = root / agent
     if not v.exists():
         today = datetime.date.today().isoformat()
@@ -88,8 +93,11 @@ def link_vault(root: Path, agent: str, vault: Path) -> Path:
     root, vault = Path(root).expanduser(), Path(vault).expanduser().resolve()
     if not vault.is_dir():
         raise SystemExit(f"not a folder: {vault}")
-    if root.resolve() == vault or root.resolve() in vault.parents:
-        raise SystemExit("the vault must live outside the memory root")
+    rr = root.resolve()
+    if rr == vault or rr in vault.parents or vault in rr.parents:
+        raise SystemExit("the vault and the memory folder must not contain each other")
+    if agent.lower().endswith(".json"):
+        raise SystemExit(f"bad agent name {agent!r}: names ending in .json are reserved")
     link = root / agent
     if link.exists() or link.is_symlink():
         raise SystemExit(f"{link} already exists; pick another --agent name or remove it")

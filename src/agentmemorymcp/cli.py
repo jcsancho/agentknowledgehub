@@ -20,7 +20,7 @@ def _init(a):
     print(f"profile files to edit: {root / '.persona'}")
     if not a.no_index:
         from .fleet import FleetMemory
-        print("building the search index (first run downloads a ~70 MB embedding model)...", flush=True)
+        print("building the search index (first run downloads a ~65 MB embedding model)...", flush=True)
         r = FleetMemory(root, a.agent).index(a.agent).build(background=False)
         print(f"indexed: {r}")
 

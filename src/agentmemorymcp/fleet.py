@@ -458,8 +458,11 @@ class FleetMemory:
     def _allowed(self, ns: str, right: str) -> bool:
         if ns == self.agent:
             return True
-        who = self.acl.get(ns, {}).get(right, [])
-        return "*" in who or self.agent in who
+        entry = self.acl.get(ns) if isinstance(self.acl, dict) else None
+        who = entry.get(right) if isinstance(entry, dict) else None
+        if not isinstance(who, list):             # missing or malformed entry: closed
+            return False
+        return any(isinstance(x, str) and x in ("*", self.agent) for x in who)
 
     def index(self, ns: str) -> Index:
         key = (str(self.root), ns)

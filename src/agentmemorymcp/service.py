@@ -278,11 +278,11 @@ class MemoryService:
             raise ValueError(f"unknown namespace: {ns}")
         if not is_page_rel(self.root, ns, page):
             raise ValueError("pages are wiki/**.md (not index.md, log.md, CLAUDE.md or dot-folders)")
+        if ns != self.agent and not self.mem._allowed(ns, "read"):
+            raise Denied(f"{self.agent} may not read {ns}")
         with LOCK:
             text = self._page_text(ns, page)
             if ns != self.agent:
-                if not self.mem._allowed(ns, "read"):
-                    raise Denied(f"{self.agent} may not read {ns}")
                 if self._private(ns, page, text):
                     raise Denied(f"{ns}:{page} is private")
             if text is None:
@@ -618,6 +618,9 @@ class MemoryService:
             t = f.read_text(errors="replace") if f.is_file() else ""
             out[name] = t[:GET_CAP]
             out[name + "_truncated"] = len(t) > GET_CAP
+        if not out["claude_md"]:                  # e.g. a linked vault without its own rules: use the defaults
+            from .init import WIKI_RULES
+            out["claude_md"], out["claude_md_default"] = WIKI_RULES, True
         return out
 
     def page_patch(self, page: str, old: str, new: str) -> dict:

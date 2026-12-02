@@ -21,7 +21,7 @@ Website: https://agentmemorymcp.com
 ## Install
 
 Requirements: [uv](https://docs.astral.sh/uv/) (`curl -LsSf https://astral.sh/uv/install.sh | sh`), Python 3.10+
-(uv installs it if needed). The first run downloads a ~70 MB embedding model to `~/.cache/agentmemorymcp/models`.
+(uv installs it if needed). The first run downloads a ~65 MB embedding model to `~/.cache/agentmemorymcp/models`.
 
 ### Claude Code plugin
 
@@ -37,7 +37,8 @@ Or, on Claude Code 2.1.275 or later, in one step:
 ```
 
 When installing, Claude Code asks for a **memory folder** (default `~/.agentmemorymcp`) and an **agent name**
-(default `me`). Restart the session, then try: *"Remember that the Plover launch is on 14 March 2027"*, and in
+(default `me`). The first start installs the Python packages and downloads the model, which can take a
+minute or two: if `/mcp` shows the server as failed, wait and reconnect. Restart the session, then try: *"Remember that the Plover launch is on 14 March 2027"*, and in
 a new session *"When is the Plover launch?"*. The plugin also adds an `agent-memory` skill that tells Claude
 when to search, save and cache.
 
@@ -103,8 +104,14 @@ Pages the agent writes land in your folder, so keep it under version control. Th
   layout.json            per-agent page folder override (written by init --vault)
 ```
 
-Every non-dot folder in the memory folder is treated as an agent's wiki, so keep other files out of it. Set
-`AGENTMEMORY_ROOT` to change the default folder and `AGENTMEMORY_AGENT` the default agent name.
+Every non-dot folder in the memory folder is treated as an agent's wiki, so keep other files out of it. Environment variables:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AGENTMEMORY_ROOT` | `~/.agentmemorymcp` | memory folder |
+| `AGENTMEMORY_AGENT` | `me` | agent name |
+| `AGENTMEMORY_SOURCE_DIRS` | (none) | extra folders `source_add from_file` may read, besides `~/Downloads`, `~/Desktop`, `~/Documents` and the temp folder (separated by `:`) |
+| `FASTEMBED_CACHE_PATH` | `~/.cache/agentmemorymcp/models` | where the embedding model is stored |
 
 ## Tools
 
