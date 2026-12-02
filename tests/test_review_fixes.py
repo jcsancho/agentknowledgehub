@@ -21,12 +21,24 @@ def test_malformed_acl_is_closed(tmp_path, acl):
     assert FleetMemory(tmp_path, "a")._allowed("b", "read") is False
 
 
-def test_reserved_and_case_clash_names(tmp_path):
+def test_reserved_name_refused(tmp_path):
     with pytest.raises(SystemExit):
         ensure_root(tmp_path, "layout.json")
+
+
+def test_case_clash_name_refused(tmp_path):
     ensure_root(tmp_path, "me")
     with pytest.raises(SystemExit):
         ensure_root(tmp_path, "Me")
+
+
+def test_case_clash_check_is_by_name_not_filesystem(tmp_path):
+    # passes the same on case-sensitive (Linux) and case-insensitive (macOS) filesystems
+    from agentmemorymcp.init import _check_name
+    (tmp_path / "me").mkdir()
+    with pytest.raises(SystemExit):
+        _check_name(tmp_path, "ME")
+    _check_name(tmp_path, "me")
 
 
 def test_linked_vault_gets_default_rules(tmp_path):
