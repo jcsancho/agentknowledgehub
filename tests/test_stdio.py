@@ -17,7 +17,7 @@ import mcpclient as c  # noqa: E402
 
 async def session(root, agent, fn):
     params = StdioServerParameters(command=sys.executable,
-                                   args=["-m", "agentmemorymcp", "serve", "--root", str(root), "--agent", agent],
+                                   args=["-m", "agentknowledgehub", "serve", "--root", str(root), "--agent", agent],
                                    env={**os.environ})
     async with stdio_client(params) as (r, w):
         async with ClientSession(r, w) as s:
@@ -51,15 +51,15 @@ def test_stdio_round_trip_on_fresh_root(tmp_path):
 
 def test_stdio_rejects_bad_agent_name(tmp_path):
     import subprocess
-    r = subprocess.run([sys.executable, "-m", "agentmemorymcp", "serve", "--root", str(tmp_path), "--agent", "../x"],
+    r = subprocess.run([sys.executable, "-m", "agentknowledgehub", "serve", "--root", str(tmp_path), "--agent", "../x"],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode != 0 and "bad agent name" in r.stderr
 
 
 def test_init_links_existing_vault_without_wiki_folder(tmp_path):
-    from agentmemorymcp.fleet import FleetMemory
-    from agentmemorymcp.init import link_vault
-    from agentmemorymcp.service import MemoryService
+    from agentknowledgehub.fleet import FleetMemory
+    from agentknowledgehub.init import link_vault
+    from agentknowledgehub.service import MemoryService
     vault = tmp_path / "Obsidian"
     (vault / "Projects").mkdir(parents=True)
     (vault / "Projects" / "plover.md").write_text("# Plover\n\nThe Plover launch is set for March.\n")
@@ -79,7 +79,7 @@ def test_init_links_existing_vault_without_wiki_folder(tmp_path):
 
 
 def test_init_refuses_vault_inside_root(tmp_path):
-    from agentmemorymcp.init import link_vault
+    from agentknowledgehub.init import link_vault
     (tmp_path / "mem" / "inner").mkdir(parents=True)
     with pytest.raises(SystemExit):
         link_vault(tmp_path / "mem", "x", tmp_path / "mem" / "inner")

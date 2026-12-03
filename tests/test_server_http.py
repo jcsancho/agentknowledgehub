@@ -9,7 +9,7 @@ pytest.importorskip("fastembed")
 pytest.importorskip("mcp")
 
 import mcpclient as c  # noqa: E402
-from agentmemorymcp.server import make_tokens  # noqa: E402
+from agentknowledgehub.server import make_tokens  # noqa: E402
 
 PAGES = {
     "alpha": {"wiki/a.md": "# Heron\n\nThe Heron router reached 81.5% on Tidepool.\n",
@@ -136,7 +136,7 @@ def test_memory_get_refuses_private_pages_of_others(server):
 
 
 def test_private_flag_survives_bom_blank_lines_and_comments():
-    from agentmemorymcp.service import is_private
+    from agentknowledgehub.service import is_private
     for text in ("---\nprivate: true\n---\n# x\n", "---\r\nPrivate: Yes\r\n---\r\n# x\r\n", "\ufeff---\nprivate: true\n---\n",
                  "\n\n---\nprivate: true\n---\n", " ---\nprivate: on\n---\n", "---\nprivate: true # note\n---\n"):
         assert is_private("wiki/a.md", text), repr(text)
@@ -148,7 +148,7 @@ def test_private_flag_survives_bom_blank_lines_and_comments():
 
 
 def test_symlink_and_hand_marked_rule_stay_private(tmp_path):
-    from agentmemorymcp.service import MemoryService
+    from agentknowledgehub.service import MemoryService
     for ns in ("alpha", "beta"):
         (tmp_path / ns / "wiki" / "private").mkdir(parents=True)
         (tmp_path / ns / "wiki" / "x.md").write_text(f"# {ns}\n\nfiller\n")
@@ -310,7 +310,7 @@ def test_index_mode_rows_resolve_to_the_same_chunks(server):
 
 
 def test_rule_rows_rebuild_from_markdown(server):
-    from agentmemorymcp.service import MemoryService
+    from agentknowledgehub.service import MemoryService
     svc = MemoryService(server["root"], "gamma")
     svc.rule_add("First paragraph of a long rule.\n\nSecond paragraph, also part of the rule.", "s9")
     before = svc.rules(include_superseded=True)
@@ -357,7 +357,7 @@ def test_search_cache_refuses_bad_sources_and_expires(server):
                 s, "cache_save", question="q?", answer="a", pages=p)))
     with pytest.raises(RuntimeError):
         run(as_agent(server, "alpha", lambda s: c.call(s, "cache_save", question="q?", answer=" ", pages=["wiki/a.md"])))
-    from agentmemorymcp.service import MemoryService
+    from agentknowledgehub.service import MemoryService
     svc = MemoryService(server["root"], "gamma")
     svc.cache_save("Which dataset do the Gamma notes cover?", "Wren", ["wiki/g.md"], ttl_days=1e-6)
     import time; time.sleep(0.2)

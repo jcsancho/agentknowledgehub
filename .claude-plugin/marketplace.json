@@ -1,18 +1,18 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-marketplace.json",
-  "name": "agentmemorymcp",
+  "name": "agentknowledgehub",
   "owner": {
     "name": "Jose Carlos Sancho"
   },
-  "description": "agentmemorymcp: persistent local memory for AI agents",
+  "description": "Agent Knowledge Hub: shared, persistent local memory for your AI agents",
   "plugins": [
     {
-      "name": "agentmemorymcp",
+      "name": "agentknowledgehub",
       "source": "./",
-      "description": "Persistent memory for Claude Code: local MCP memory server with a Markdown wiki, semantic search, versioned facts and an answer cache.",
-      "homepage": "https://agentmemorymcp.com",
+      "description": "Shared, persistent memory for Claude Code and your other agents: local MCP memory server with a Markdown wiki, semantic search, versioned facts and an answer cache.",
+      "homepage": "https://agentknowledgehub.com",
       "license": "MIT",
-      "keywords": ["memory", "agent-memory", "mcp", "wiki", "obsidian"],
+      "keywords": ["memory", "agent-knowledge", "mcp", "wiki", "obsidian"],
       "category": "productivity"
     }
   ]

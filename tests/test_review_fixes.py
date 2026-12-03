@@ -2,9 +2,9 @@
 default wiki rules on a linked vault."""
 import json
 import pytest
-from agentmemorymcp.init import ensure_root, link_vault
-from agentmemorymcp.fleet import FleetMemory
-from agentmemorymcp.service import MemoryService, Denied
+from agentknowledgehub.init import ensure_root, link_vault
+from agentknowledgehub.fleet import FleetMemory
+from agentknowledgehub.service import MemoryService, Denied
 
 
 def test_vault_containing_root_is_refused(tmp_path):
@@ -34,7 +34,7 @@ def test_case_clash_name_refused(tmp_path):
 
 def test_case_clash_check_is_by_name_not_filesystem(tmp_path):
     # passes the same on case-sensitive (Linux) and case-insensitive (macOS) filesystems
-    from agentmemorymcp.init import _check_name
+    from agentknowledgehub.init import _check_name
     (tmp_path / "me").mkdir()
     with pytest.raises(SystemExit):
         _check_name(tmp_path, "ME")

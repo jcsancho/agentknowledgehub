@@ -21,7 +21,7 @@ def free_port() -> int:
 
 def start_server(root: Path, port: int, log: Path | None = None) -> subprocess.Popen:
     out = open(log, "w") if log else subprocess.DEVNULL
-    proc = subprocess.Popen([sys.executable, "-m", "agentmemorymcp", "serve", "--http", "--root", str(root),
+    proc = subprocess.Popen([sys.executable, "-m", "agentknowledgehub", "serve", "--http", "--root", str(root),
                              "--port", str(port)], stdout=out, stderr=out)
     for _ in range(600):                       # first start may embed every page
         try:

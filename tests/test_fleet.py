@@ -5,7 +5,7 @@ import pytest
 
 pytest.importorskip("fastembed")
 
-from agentmemorymcp.fleet import Denied, FleetMemory  # noqa: E402
+from agentknowledgehub.fleet import Denied, FleetMemory  # noqa: E402
 
 
 @pytest.fixture

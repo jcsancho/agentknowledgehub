@@ -1,6 +1,6 @@
 """Create the memory root and an agent's wiki, or link an existing Markdown folder as that agent's wiki.
 
-Layout (default root ~/.agentmemorymcp):
+Layout (default root ~/.agentknowledgehub):
     <root>/<agent>/CLAUDE.md          wiki rules the agent reads before ingesting (wiki_rules tool)
     <root>/<agent>/index.md, log.md   table of contents and append-only log
     <root>/<agent>/wiki/**.md         pages (the searchable memory)
@@ -18,11 +18,11 @@ import json
 import os
 from pathlib import Path
 
-DEFAULT_ROOT = Path(os.environ.get("AGENTMEMORY_ROOT") or Path.home() / ".agentmemorymcp")
+DEFAULT_ROOT = Path(os.environ.get("AGENTKNOWLEDGE_ROOT") or Path.home() / ".agentknowledgehub")
 
 WIKI_RULES = """# Wiki rules
 
-This folder is an agent's long-term memory, served by agentmemorymcp. Edit these rules to suit you:
+This folder is an agent's long-term memory, served by agentknowledgehub. Edit these rules to suit you:
 the agent reads them (tool `wiki_rules`) before it adds knowledge.
 
 ## Layout

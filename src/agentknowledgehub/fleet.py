@@ -55,7 +55,7 @@ def model():
         if _MODEL is None:
             import contextlib
             from fastembed import TextEmbedding
-            cache = os.environ.get("FASTEMBED_CACHE_PATH") or str(Path.home() / ".cache" / "agentmemorymcp" / "models")
+            cache = os.environ.get("FASTEMBED_CACHE_PATH") or str(Path.home() / ".cache" / "agentknowledgehub" / "models")
             with contextlib.redirect_stdout(sys.stderr):   # stdio servers: stdout carries the MCP protocol only
                 _MODEL = TextEmbedding(EMBED, cache_dir=cache)
     return _MODEL

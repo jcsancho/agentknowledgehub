@@ -1,7 +1,7 @@
-# agentmemorymcp: persistent memory for AI agents
+# Agent Knowledge Hub: shared, persistent memory for your AI agents
 
-**A local MCP memory server for Claude Code, Codex and any MCP client.** Your agent gets long-term memory that
-lives on your machine: a Markdown wiki it can read and write (or your existing Obsidian vault), semantic +
+**A local MCP memory server for Claude Code, Codex and any MCP client.** Each of your agents gets long-term
+memory that lives on your machine, and they can share it with each other when you allow it: a Markdown wiki it can read and write (or your existing Obsidian vault), semantic +
 keyword search, versioned facts with dates and history, an answer cache that skips repeat searches, standing
 rules, and a short profile of you. No cloud, no account, no API key, and the server never calls a language model.
 
@@ -16,7 +16,7 @@ rules, and a short profile of you. No cloud, no account, no API key, and the ser
 - **Several agents, one memory.** Each agent owns a wiki. Others can read it, or propose edits the owner
   reviews, only if you allow it in `acl.json`. Private pages never leave their owner.
 
-Website: https://agentmemorymcp.com
+Website: https://agentknowledgehub.com
 
 ## Quick start (Claude Code, 2 minutes)
 
@@ -29,15 +29,15 @@ Website: https://agentmemorymcp.com
 2. In Claude Code, add the plugin:
 
    ```
-   /plugin marketplace add jcsancho/agentmemorymcp
-   /plugin install agentmemorymcp@agentmemorymcp
+   /plugin marketplace add jcsancho/agentknowledgehub
+   /plugin install agentknowledgehub@agentknowledgehub
    ```
 
-   Claude Code asks for a **memory folder** (press Enter for `~/.agentmemorymcp`) and an **agent name**
+   Claude Code asks for a **memory folder** (press Enter for `~/.agentknowledgehub`) and an **agent name**
    (Enter for `me`).
 
 3. Restart Claude Code. The first start installs the Python packages and downloads a ~65 MB embedding model
-   (to `~/.cache/agentmemorymcp/models`), so it can take a minute or two. Run `/mcp`: `agentmemory` should
+   (to `~/.cache/agentknowledgehub/models`), so it can take a minute or two. Run `/mcp`: `agentknowledge` should
    say *connected*. If it says *failed*, wait a moment and reconnect from the same menu.
 
 4. Try it:
@@ -48,8 +48,8 @@ Website: https://agentmemorymcp.com
 
    > When is the Plover launch?
 
-That's it. Your notes are plain Markdown in `~/.agentmemorymcp/me/wiki/`; open them in any editor or in
-Obsidian. The plugin also adds an `agent-memory` skill that tells Claude when to search, save and cache.
+That's it. Your notes are plain Markdown in `~/.agentknowledgehub/me/wiki/`; open them in any editor or in
+Obsidian. The plugin also adds an `agent-knowledge` skill that tells Claude when to search, save and cache.
 
 Requirements: macOS or Linux, Python 3.10+ (uv installs it for you), about 300 MB of disk for the packages
 and model. No API key, no account, nothing leaves your machine.
@@ -63,7 +63,7 @@ wiki, or the same name to share one.
 <summary><b>Claude Code without the plugin</b></summary>
 
 ```bash
-claude mcp add agentmemory -- uvx --from git+https://github.com/jcsancho/agentmemorymcp agentmemorymcp serve --agent me
+claude mcp add agentknowledge -- uvx --from git+https://github.com/jcsancho/agentknowledgehub agentknowledgehub serve --agent me
 ```
 
 </details>
@@ -72,15 +72,15 @@ claude mcp add agentmemory -- uvx --from git+https://github.com/jcsancho/agentme
 <summary><b>Codex CLI</b></summary>
 
 ```bash
-codex mcp add agentmemory -- uvx --from git+https://github.com/jcsancho/agentmemorymcp agentmemorymcp serve --agent codex
+codex mcp add agentknowledge -- uvx --from git+https://github.com/jcsancho/agentknowledgehub agentknowledgehub serve --agent codex
 ```
 
 or in `~/.codex/config.toml`:
 
 ```toml
-[mcp_servers.agentmemory]
+[mcp_servers.agentknowledge]
 command = "uvx"
-args = ["--from", "git+https://github.com/jcsancho/agentmemorymcp", "agentmemorymcp", "serve", "--agent", "codex"]
+args = ["--from", "git+https://github.com/jcsancho/agentknowledgehub", "agentknowledgehub", "serve", "--agent", "codex"]
 ```
 
 </details>
@@ -94,9 +94,9 @@ Cursor: `~/.cursor/mcp.json`):
 ```json
 {
   "mcpServers": {
-    "agentmemory": {
+    "agentknowledge": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/jcsancho/agentmemorymcp", "agentmemorymcp", "serve", "--agent", "me"]
+      "args": ["--from", "git+https://github.com/jcsancho/agentknowledgehub", "agentknowledgehub", "serve", "--agent", "me"]
     }
   }
 }
@@ -110,9 +110,9 @@ If the client can't find `uvx`, use its full path (`which uvx`).
 <summary><b>From a clone (for development)</b></summary>
 
 ```bash
-git clone https://github.com/jcsancho/agentmemorymcp && cd agentmemorymcp
-uv run agentmemorymcp init --agent me      # optional: creates the folder and downloads the model now
-uv run agentmemorymcp serve --agent me     # stdio server; point your client at this command
+git clone https://github.com/jcsancho/agentknowledgehub && cd agentknowledgehub
+uv run agentknowledgehub init --agent me      # optional: creates the folder and downloads the model now
+uv run agentknowledgehub serve --agent me     # stdio server; point your client at this command
 ```
 
 </details>
@@ -123,18 +123,18 @@ uv run agentmemorymcp serve --agent me     # stdio server; point your client at 
 |---|---|
 | `/mcp` shows *failed* on the first start | the packages and model are still downloading; wait a minute and reconnect |
 | `uv: command not found` | install uv (step 1) and restart the terminal / app |
-| the agent never uses its memory | ask it to "check your memory", or make sure the `agent-memory` skill is enabled (`/plugin`) |
-| `source_add` refuses a file | it only reads `~/Downloads`, `~/Desktop`, `~/Documents` and the temp folder; add others with `AGENTMEMORY_SOURCE_DIRS` |
+| the agent never uses its memory | ask it to "check your memory", or make sure the `agent-knowledge` skill is enabled (`/plugin`) |
+| `source_add` refuses a file | it only reads `~/Downloads`, `~/Desktop`, `~/Documents` and the temp folder; add others with `AGENTKNOWLEDGE_SOURCE_DIRS` |
 
 ### Uninstall
 
-`/plugin uninstall agentmemorymcp` (or remove the MCP entry from your client). Your notes stay in
-`~/.agentmemorymcp`; delete that folder and `~/.cache/agentmemorymcp` to remove everything.
+`/plugin uninstall agentknowledgehub` (or remove the MCP entry from your client). Your notes stay in
+`~/.agentknowledgehub`; delete that folder and `~/.cache/agentknowledgehub` to remove everything.
 
 ## Use your existing notes
 
 ```
-uvx --from git+https://github.com/jcsancho/agentmemorymcp agentmemorymcp init --agent notes --vault ~/Documents/MyVault
+uvx --from git+https://github.com/jcsancho/agentknowledgehub agentknowledgehub init --agent notes --vault ~/Documents/MyVault
 ```
 
 This links the folder (a symlink, nothing is copied) as the wiki of agent `notes` and builds the index. If the
@@ -145,7 +145,7 @@ Pages the agent writes land in your folder, so keep it under version control. Th
 ## Where things live
 
 ```
-~/.agentmemorymcp/
+~/.agentknowledgehub/
   me/                    one folder per agent (its wiki)
     CLAUDE.md            wiki rules the agent follows when adding knowledge (edit them)
     index.md  log.md     table of contents, append-only log
@@ -162,10 +162,10 @@ Every non-dot folder in the memory folder is treated as an agent's wiki, so keep
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AGENTMEMORY_ROOT` | `~/.agentmemorymcp` | memory folder |
-| `AGENTMEMORY_AGENT` | `me` | agent name |
-| `AGENTMEMORY_SOURCE_DIRS` | (none) | extra folders `source_add from_file` may read, besides `~/Downloads`, `~/Desktop`, `~/Documents` and the temp folder (separated by `:`) |
-| `FASTEMBED_CACHE_PATH` | `~/.cache/agentmemorymcp/models` | where the embedding model is stored |
+| `AGENTKNOWLEDGE_ROOT` | `~/.agentknowledgehub` | memory folder |
+| `AGENTKNOWLEDGE_AGENT` | `me` | agent name |
+| `AGENTKNOWLEDGE_SOURCE_DIRS` | (none) | extra folders `source_add from_file` may read, besides `~/Downloads`, `~/Desktop`, `~/Documents` and the temp folder (separated by `:`) |
+| `FASTEMBED_CACHE_PATH` | `~/.cache/agentknowledgehub/models` | where the embedding model is stored |
 
 ## Tools
 
@@ -192,7 +192,7 @@ Prompt: `ingest` (step-by-step recipe for adding a document).
  "personal": {"read": [], "propose": []}}
 ```
 
-Save this as `~/.agentmemorymcp/.index/acl.json`. Wikis not listed are closed to other agents (the default).
+Save this as `~/.agentknowledgehub/.index/acl.json`. Wikis not listed are closed to other agents (the default).
 `"*"` means every agent. Changes apply on the next call, with no restart. Pages under `wiki/private/` or with
 `private: true` in their front matter stay hidden from other agents even when the wiki is readable.
 
@@ -202,8 +202,8 @@ it is not a security boundary between users. For enforced identities run HTTP mo
 own bearer token:
 
 ```
-agentmemorymcp tokens --agents research coding       # writes ~/.agentmemorymcp/.index/tokens.json (0600)
-agentmemorymcp serve --http --port 8787             # listens on 127.0.0.1 only
+agentknowledgehub tokens --agents research coding       # writes ~/.agentknowledgehub/.index/tokens.json (0600)
+agentknowledgehub serve --http --port 8787             # listens on 127.0.0.1 only
 ```
 
 and point each client at `http://127.0.0.1:8787/mcp` with `Authorization: Bearer <its token>`.

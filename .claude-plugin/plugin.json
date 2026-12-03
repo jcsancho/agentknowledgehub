@@ -1,16 +1,16 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
-  "name": "agentmemorymcp",
+  "name": "agentknowledgehub",
   "version": "0.1.0",
-  "description": "Persistent memory for Claude Code: a local MCP memory server with a Markdown wiki (or your Obsidian vault), semantic search, versioned facts and an answer cache. Everything stays on your machine.",
+  "description": "Shared, persistent memory for Claude Code and your other agents: a local MCP memory server with a Markdown wiki (or your Obsidian vault), semantic search, versioned facts and an answer cache. Everything stays on your machine.",
   "author": {
     "name": "Jose Carlos Sancho"
   },
-  "homepage": "https://agentmemorymcp.com",
+  "homepage": "https://agentknowledgehub.com",
   "license": "MIT",
   "keywords": [
     "memory",
-    "agent-memory",
+    "agent-knowledge",
     "mcp",
     "wiki",
     "obsidian",
@@ -21,8 +21,8 @@
     "memory_root": {
       "type": "directory",
       "title": "Memory folder",
-      "description": "Where agentmemorymcp keeps your wikis, indexes, facts and cache. Created on first use. Default: ~/.agentmemorymcp",
-      "default": "~/.agentmemorymcp"
+      "description": "Where agentknowledgehub keeps your wikis, indexes, facts and cache. Created on first use. Default: ~/.agentknowledgehub",
+      "default": "~/.agentknowledgehub"
     },
     "agent_name": {
       "type": "string",
@@ -31,5 +31,5 @@
       "default": "me"
     }
   },
-  "repository": "https://github.com/jcsancho/agentmemorymcp"
+  "repository": "https://github.com/jcsancho/agentknowledgehub"
 }

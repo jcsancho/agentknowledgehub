@@ -482,7 +482,7 @@ class MemoryService:
 
     def _readable_source(self, from_file: str) -> Path:
         """from_file may name a file the agent downloaded: under ~/Downloads, ~/Desktop, ~/Documents, the system
-        temp folder or a folder listed in AGENTMEMORY_SOURCE_DIRS (os.pathsep-separated), never inside a dot-folder
+        temp folder or a folder listed in AGENTKNOWLEDGE_SOURCE_DIRS (os.pathsep-separated), never inside a dot-folder
         (secrets, tokens, agent state), never in the memory root or in a vault it links to (other agents' pages,
         private notes and souls go through memory_get, which enforces the rules). Paths compare case-insensitively."""
         f = Path(from_file).expanduser()
@@ -499,12 +499,12 @@ class MemoryService:
         denied = [self.root] + [self.root / ns for ns in self.mem.namespaces()]
         if any(under(d) is not None for d in denied):
             raise Denied("from_file may not read the memory root or a vault; use memory_get for pages")
-        extra = [Path(x).expanduser() for x in os.environ.get("AGENTMEMORY_SOURCE_DIRS", "").split(os.pathsep) if x.strip()]
+        extra = [Path(x).expanduser() for x in os.environ.get("AGENTKNOWLEDGE_SOURCE_DIRS", "").split(os.pathsep) if x.strip()]
         bases = [HOME / x for x in ("Downloads", "Desktop", "Documents")] + extra + \
             [Path(tempfile.gettempdir()), Path("/tmp")]
         rel = next((r for r in map(under, bases) if r is not None), None)
         if rel is None:
-            raise Denied("from_file must be under ~/Downloads, ~/Desktop, ~/Documents, a temp folder or AGENTMEMORY_SOURCE_DIRS")
+            raise Denied("from_file must be under ~/Downloads, ~/Desktop, ~/Documents, a temp folder or AGENTKNOWLEDGE_SOURCE_DIRS")
         if any(x.startswith(".") for x in rel):
             raise Denied("from_file may not read dot-folders")
         return real

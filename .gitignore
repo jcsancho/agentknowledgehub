@@ -8,4 +8,4 @@ build/
 # never commit memory data or tokens
 .index/
 tokens.json
-.agentmemorymcp/
+.agentknowledgehub/

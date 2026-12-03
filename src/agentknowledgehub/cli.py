@@ -1,4 +1,4 @@
-"""Command line: agentmemorymcp init | serve | tokens | index."""
+"""Command line: agentknowledgehub init | serve | tokens | index."""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .init import DEFAULT_ROOT, ensure_root, link_vault
 
-DEFAULT_AGENT = os.environ.get("AGENTMEMORY_AGENT") or "me"
+DEFAULT_AGENT = os.environ.get("AGENTKNOWLEDGE_AGENT") or "me"
 
 
 def _init(a):
@@ -41,8 +41,8 @@ def _tokens(a):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="agentmemorymcp", description="Local MCP memory server for AI agents.")
-    p.add_argument("--version", action="version", version=f"%(prog)s {__import__('agentmemorymcp').__version__}")
+    p = argparse.ArgumentParser(prog="agentknowledgehub", description="Local MCP memory server for AI agents.")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__import__('agentknowledgehub').__version__}")
     sub = p.add_subparsers(required=True, dest="cmd")
 
     s = sub.add_parser("init", help="create the memory root and an agent's wiki (or link an existing folder)")

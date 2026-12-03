@@ -1,11 +1,11 @@
-"""agentmemorymcp MCP server.
+"""agentknowledgehub MCP server.
 
 stdio (default, one agent per process, started by Claude Code / Codex / any MCP client):
-    agentmemorymcp serve --root ~/.agentmemorymcp --agent me
+    agentknowledgehub serve --root ~/.agentknowledgehub --agent me
 
 HTTP (several agents share one process; identity from a bearer token per agent):
-    agentmemorymcp tokens --root ~/.agentmemorymcp --agents research coding   # writes <root>/.index/tokens.json (0600)
-    agentmemorymcp serve --root ~/.agentmemorymcp --http --port 8787
+    agentknowledgehub tokens --root ~/.agentknowledgehub --agents research coding   # writes <root>/.index/tokens.json (0600)
+    agentknowledgehub serve --root ~/.agentknowledgehub --http --port 8787
     client config: {"type": "http", "url": "http://127.0.0.1:8787/mcp", "headers": {"Authorization": "Bearer <token>"}}
 
 No tool takes a caller identity as an argument; `target` in memory_propose names the wiki that receives the
@@ -114,7 +114,7 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
                     auth=AuthSettings(issuer_url=AnyHttpUrl("http://127.0.0.1"), resource_server_url=AnyHttpUrl(url),
                                       required_scopes=[SCOPE], validate_token_resource=False))
     mcp = MCPServer(
-        "agentmemorymcp",
+        "agentknowledgehub",
         instructions=("Your agent's memory. At the start of a session call persona_get (who the user is) and soul_get (who you are). For a question, call memory_search first: it returns passages with their sections and any earlier "
                       "cached answer to the same question (use one only if its cached_question asks the same thing); a very close fresh "
                       "one comes alone (cache_only), and if it asks something else, search again with cached=false. If the passages do not "
@@ -273,7 +273,7 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
     def source_add(path: str, text: str = "", from_file: str = "") -> dict:
         """File a source in your raw/ folder (path relative to raw/, e.g. "papers/2401.00001.md"). Pass the text,
         or from_file = an absolute path to a file you downloaded (under ~/Downloads, ~/Desktop,
-        ~/Documents, a temp folder or a folder in AGENTMEMORY_SOURCE_DIRS; not dot-folders or the memory root); PDFs and other files are copied byte for byte.
+        ~/Documents, a temp folder or a folder in AGENTKNOWLEDGE_SOURCE_DIRS; not dot-folders or the memory root); PDFs and other files are copied byte for byte.
         Sources are immutable: an existing path with other content is refused; same content is a no-op."""
         with refusals():
             if text and from_file:
@@ -350,7 +350,7 @@ def serve_http(root: Path, port: int):
     root = Path(root).expanduser().resolve()
     tokens = load_tokens(root)
     if not tokens:
-        raise SystemExit(f"no tokens in {root / '.index' / 'tokens.json'}; run: agentmemorymcp tokens --root {root} --agents <names>")
+        raise SystemExit(f"no tokens in {root / '.index' / 'tokens.json'}; run: agentknowledgehub tokens --root {root} --agents <names>")
     _warm(root, sorted({*tokens.values()}))
     app = build(root, tokens, port).streamable_http_app(host="127.0.0.1")
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
