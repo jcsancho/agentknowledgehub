@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "agentknowledge": {
+    "agentknowledgehub": {
       "command": "uv",
       "args": ["run", "--quiet", "--frozen", "--project", "${CLAUDE_PLUGIN_ROOT}", "agentknowledgehub", "serve",
                "--root", "${user_config.memory_root}", "--agent", "${user_config.agent_name}"]

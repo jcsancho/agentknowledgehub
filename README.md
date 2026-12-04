@@ -37,7 +37,7 @@ Website: https://agentknowledgehub.com
    (Enter for `me`).
 
 3. Restart Claude Code. The first start installs the Python packages and downloads a ~65 MB embedding model
-   (to `~/.cache/agentknowledgehub/models`), so it can take a minute or two. Run `/mcp`: `agentknowledge` should
+   (to `~/.cache/agentknowledgehub/models`), so it can take a minute or two. Run `/mcp`: `agentknowledgehub` should
    say *connected*. If it says *failed*, wait a moment and reconnect from the same menu.
 
 4. Try it:
@@ -63,7 +63,7 @@ wiki, or the same name to share one.
 <summary><b>Claude Code without the plugin</b></summary>
 
 ```bash
-claude mcp add agentknowledge -- uvx --from git+https://github.com/jcsancho/agentknowledgehub agentknowledgehub serve --agent me
+claude mcp add agentknowledgehub -- uvx --from git+https://github.com/jcsancho/agentknowledgehub agentknowledgehub serve --agent me
 ```
 
 </details>
@@ -72,13 +72,13 @@ claude mcp add agentknowledge -- uvx --from git+https://github.com/jcsancho/agen
 <summary><b>Codex CLI</b></summary>
 
 ```bash
-codex mcp add agentknowledge -- uvx --from git+https://github.com/jcsancho/agentknowledgehub agentknowledgehub serve --agent codex
+codex mcp add agentknowledgehub -- uvx --from git+https://github.com/jcsancho/agentknowledgehub agentknowledgehub serve --agent codex
 ```
 
 or in `~/.codex/config.toml`:
 
 ```toml
-[mcp_servers.agentknowledge]
+[mcp_servers.agentknowledgehub]
 command = "uvx"
 args = ["--from", "git+https://github.com/jcsancho/agentknowledgehub", "agentknowledgehub", "serve", "--agent", "codex"]
 ```
@@ -94,7 +94,7 @@ Cursor: `~/.cursor/mcp.json`):
 ```json
 {
   "mcpServers": {
-    "agentknowledge": {
+    "agentknowledgehub": {
       "command": "uvx",
       "args": ["--from", "git+https://github.com/jcsancho/agentknowledgehub", "agentknowledgehub", "serve", "--agent", "me"]
     }

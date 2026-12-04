@@ -1,11 +1,11 @@
 ---
 name: agent-knowledge
-description: Use the agentknowledge MCP tools as long-term memory. Search memory before answering questions about the user's projects, past decisions, saved notes or facts; save new knowledge, dated facts and confident answers after the work. Use when the user says "remember", "what did we decide", "save this", "add this to my wiki/notes", asks about something from an earlier session, or wants a document or link ingested.
+description: Use the agentknowledgehub MCP tools as long-term memory. Search memory before answering questions about the user's projects, past decisions, saved notes or facts; save new knowledge, dated facts and confident answers after the work. Use when the user says "remember", "what did we decide", "save this", "add this to my wiki/notes", asks about something from an earlier session, or wants a document or link ingested.
 ---
 
 # Agent Knowledge Hub (agentknowledgehub)
 
-The `agentknowledge` MCP server is your long-term memory on this machine: a Markdown wiki you own, a
+The `agentknowledgehub` MCP server is your long-term memory on this machine: a Markdown wiki you own, a
 facts table with dates and history, an answer cache, standing rules, and the user's profile.
 
 ## At the start of a session
