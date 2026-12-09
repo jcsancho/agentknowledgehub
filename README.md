@@ -208,6 +208,35 @@ agentknowledgehub serve --http --port 8787             # listens on 127.0.0.1 on
 
 and point each client at `http://127.0.0.1:8787/mcp` with `Authorization: Bearer <its token>`.
 
+## Sharing a wiki with other people
+
+`export` copies one agent's wiki into a plain folder you can keep in a private git repo. `import` adds such a
+folder, or the repo's URL, to someone else's memory as a wiki of its own, next to theirs.
+
+```
+# you: export the wiki "research" and push it to a private GitHub repo
+agentknowledgehub export --agent research --out ~/research-wiki
+cd ~/research-wiki && git init && git add -A && git commit -m "research wiki"
+gh repo create research-wiki --private --source . --push
+gh api -X PUT repos/<you>/research-wiki/collaborators/<friend> -f permission=pull   # invite a friend, read-only
+
+# your friend: add it as the wiki "alice-research" and let their agent read it
+agentknowledgehub import https://github.com/<you>/research-wiki --agent alice-research
+#   then in ~/.agentknowledgehub/.index/acl.json: {"alice-research": {"read": ["me"]}}
+#   and search with memory_search scope="all" (or scope="alice-research")
+```
+
+- **What goes out:** pages, `index.md`, `log.md`, the wiki rules (`CLAUDE.md`) and `raw/` sources. Private pages
+  (`wiki/private/`, `private: true`) and superseded rule pages are left out, and so are `index.md` / `log.md`
+  lines that link to them. `raw/` files have no private flag: check them before you push.
+- **What stays home:** search indexes, the answer cache, proposals, tokens, `acl.json` and `.persona/`.
+- **Updates:** run `export` again into the same folder (it is refreshed in place and its `.git` is kept), commit
+  and push. Your friend runs the same `import` with `--replace`.
+- **Safe by default:** `import` never overwrites a wiki it did not create, and `export` only writes to an empty
+  folder or one holding an earlier export.
+- **Backup of your own memory:** `export --all` also keeps private pages, superseded rules and dated facts
+  (`facts.jsonl`). Keep such a repo private. On a new machine, `import` it under the same agent name.
+
 ## ChatGPT and claude.ai
 
 Not supported in v0.1. ChatGPT custom connectors and claude.ai web connectors need a public HTTPS server
