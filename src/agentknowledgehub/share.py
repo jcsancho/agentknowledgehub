@@ -360,8 +360,8 @@ def wiki_delete(root: Path, agent: str, yes: bool = False) -> dict:
 
 
 # ---------- private GitHub repos: backup, share ----------
-REPO_NAME = re.compile(r"(?:[A-Za-z0-9-]+/)?[A-Za-z0-9_.-]+")
-USER_NAME = re.compile(r"[A-Za-z0-9-]+")
+REPO_NAME = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9-]*/)?[A-Za-z0-9][A-Za-z0-9_.-]*")
+USER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 
 
 def _gh(*args: str) -> subprocess.CompletedProcess:

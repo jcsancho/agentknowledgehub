@@ -279,3 +279,9 @@ def test_share_to_plain_git_url(home, tmp_path):
     subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
     r = share_mod.share(home, "me", repo=str(bare))
     assert r["remote"] == str(bare) and r["committed"]
+
+
+@pytest.mark.parametrize("repo", ["--help", "-x/y", "a/-b"])
+def test_repo_names_that_look_like_options_are_refused(home, fake_gh, repo):
+    with pytest.raises(SystemExit, match="bad repo name"):
+        share_mod.backup(home, "me", repo)
