@@ -127,3 +127,155 @@ def test_import_from_git_url_and_cli(home, tmp_path, capsys):
     main(["import", f"file://{out}", "--root", str(friend), "--agent", "alice", "--no-index"])
     assert (friend / "alice" / "wiki" / "notes" / "heron.md").is_file()
     assert '"alice": {"read"' in capsys.readouterr().out
+
+
+def test_top_level_private_page_does_not_drop_unrelated_lines(tmp_path):
+    root = tmp_path / "mem"
+    v = ensure_root(root, "me")
+    (v / "wiki" / "todo.md").write_text("---\nprivate: true\n---\n# Todo\n")
+    (v / "wiki" / "plan.md").write_text("# Plan\n")
+    (v / "index.md").write_text("# Index\n\n- [[plan]] the todo list for May\n- [[todo]] mine\n")
+    export_wiki(root, "me", tmp_path / "out")
+    idx = (tmp_path / "out" / "index.md").read_text()
+    assert "[[plan]] the todo list" in idx and "[[todo]]" not in idx
+
+
+def test_share_folder_never_switches_to_full(home, tmp_path):
+    out = tmp_path / "share"
+    export_wiki(home, "me", out)
+    with pytest.raises(SystemExit):
+        export_wiki(home, "me", out, full=True)
+    out2 = tmp_path / "backup"
+    export_wiki(home, "me", out2, full=True)
+    with pytest.raises(SystemExit):
+        export_wiki(home, "me", out2)
+
+
+# ---------- list, delete ----------
+from agentknowledgehub import share as share_mod  # noqa: E402
+from agentknowledgehub.share import wiki_delete, wiki_list  # noqa: E402
+
+
+def test_list_shows_kinds_without_creating_anything(home, tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "a.md").write_text("# A\n")
+    link_vault(home, "notes", vault)
+    export_wiki(home, "me", tmp_path / "out")
+    import_wiki(home, "alice", str(tmp_path / "out"))
+    rows = {r["name"]: r for r in wiki_list(home)}
+    assert rows["me"]["kind"] == "own" and rows["me"]["pages"] == 4
+    assert rows["notes"]["kind"].startswith("linked folder") and rows["alice"]["kind"].startswith("imported from 'me'")
+    assert wiki_list(tmp_path / "nothing") == [] and not (tmp_path / "nothing").exists()
+
+
+def test_delete_needs_yes_moves_to_trash_and_clears_index(home, tmp_path):
+    export_wiki(home, "me", tmp_path / "out", full=True)
+    import_wiki(home, "alice", str(tmp_path / "out"))
+    (home / ".index" / "alice.db").write_text("x")
+    (home / ".index" / "acl.json").write_text(json.dumps({"alice": {"read": ["me"]}}))
+    with pytest.raises(SystemExit):
+        wiki_delete(home, "alice")
+    assert (home / "alice").is_dir()
+    r = wiki_delete(home, "alice", yes=True)
+    assert not (home / "alice").exists() and (home / ".trash").is_dir() and r["trash"]
+    assert not (home / ".index" / "alice.db").exists()
+    assert MemoryService(home, "me").fact_current("router.score")["current"]      # other wikis keep their facts
+    con = MemoryService(home, "me")._db()
+    assert con.execute("select count(*) from fact where ns = 'alice'").fetchone()[0] == 0
+    con.close()
+    assert r["still_named_in"] == [str(home / ".index" / "acl.json")]
+    with pytest.raises(SystemExit):
+        wiki_delete(home, "alice", yes=True)                              # gone
+    with pytest.raises(SystemExit):
+        wiki_delete(home, "../etc", yes=True)
+
+
+def test_delete_linked_vault_keeps_its_files(home, tmp_path):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "a.md").write_text("# A\n")
+    link_vault(home, "notes", vault)
+    r = wiki_delete(home, "notes", yes=True)
+    assert r["linked"] and not (home / "notes").exists() and (vault / "a.md").read_text() == "# A\n"
+    assert "notes" not in json.loads((home / "layout.json").read_text())
+
+
+# ---------- backup, share (gh replaced; pushes go to a local bare repo) ----------
+@pytest.fixture
+def fake_gh(tmp_path, monkeypatch):
+    remotes, calls = tmp_path / "remotes", []
+    remotes.mkdir()
+
+    def gh(*args):
+        calls.append(args)
+        ok = lambda out="": subprocess.CompletedProcess(args, 0, out, "")
+        name = args[2] if len(args) > 2 else ""
+        bare = remotes / (name.split("/")[-1] + ".git")
+        if args[:2] == ("auth", "status"):
+            return ok()
+        if args[:2] == ("repo", "view"):
+            if not bare.exists():
+                return subprocess.CompletedProcess(args, 1, "", "not found")
+            return ok(json.dumps({"nameWithOwner": f"me/{bare.stem}", "visibility": "PRIVATE", "url": f"file://{bare}"}))
+        if args[:2] == ("repo", "create"):
+            assert "--private" in args
+            subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+            src = args[args.index("--source") + 1]
+            subprocess.run(["git", "-C", src, "remote", "add", "origin", f"file://{bare}"], check=True)
+            return ok()
+        if args[0] == "api":
+            return ok()
+        raise AssertionError(args)
+
+    monkeypatch.setattr(share_mod, "_gh", gh)
+    return remotes, calls
+
+
+def test_backup_creates_private_repo_pushes_and_restores(home, tmp_path, fake_gh, capsys):
+    remotes, calls = fake_gh
+    (home / ".persona" / "agents" / "me" / "SOUL.md").write_text("# me\n- Mission: test\n")
+    main(["backup", "--root", str(home), "--agent", "me"])
+    assert any(c[:2] == ("repo", "create") and "me-knowledge-backup" in c for c in calls)
+    assert "restore on a new machine: agentknowledgehub import" in capsys.readouterr().out
+    bare = remotes / "me-knowledge-backup.git"
+    log = subprocess.run(["git", "-C", str(bare), "log", "--oneline"], capture_output=True, text=True).stdout
+    assert len(log.splitlines()) == 1
+    main(["backup", "--root", str(home), "--agent", "me"])                 # nothing changed: no new commit
+    assert "no changes since last time" in capsys.readouterr().out
+    new = tmp_path / "newmachine"
+    import_wiki(new, "me", f"file://{bare}")
+    assert (new / "me" / "wiki" / "Private" / "diary.md").is_file()
+    assert MemoryService(new, "me").fact_current("router.score")["current"]["value"] == "81.5%"
+    assert "Mission: test" in (new / ".persona" / "agents" / "me" / "SOUL.md").read_text()
+
+
+def test_backup_refuses_public_repo(home, fake_gh, monkeypatch):
+    real = share_mod._gh
+    def gh(*args):
+        if args[:2] == ("repo", "view"):
+            return subprocess.CompletedProcess(args, 0, json.dumps({"nameWithOwner": "me/x", "visibility": "PUBLIC",
+                                                                    "url": "https://github.com/me/x"}), "")
+        return real(*args)
+    monkeypatch.setattr(share_mod, "_gh", gh)
+    with pytest.raises(SystemExit, match="not private"):
+        share_mod.backup(home, "me", "x")
+
+
+def test_share_leaves_private_out_and_invites_read_only(home, fake_gh):
+    remotes, calls = fake_gh
+    r = share_mod.share(home, "me", users=["bob"])
+    assert ("api", "-X", "PUT", "repos/me/me-knowledge/collaborators/bob", "-f", "permission=pull") in calls
+    clone = subprocess.run(["git", "-C", str(remotes / "me-knowledge.git"), "ls-tree", "-r", "--name-only", "HEAD"],
+                           capture_output=True, text=True).stdout
+    assert "wiki/notes/heron.md" in clone and "diary" not in clone and "budget" not in clone
+    assert r["invited"] == ["bob"]
+    with pytest.raises(SystemExit):
+        share_mod.share(home, "me", users=["bad/name"])
+
+
+def test_share_to_plain_git_url(home, tmp_path):
+    bare = tmp_path / "plain.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    r = share_mod.share(home, "me", repo=str(bare))
+    assert r["remote"] == str(bare) and r["committed"]

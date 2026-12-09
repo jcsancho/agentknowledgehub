@@ -31,7 +31,7 @@ from .vault import list_pages, raw_dir, special_file, vault_dir
 
 MANIFEST = "agentknowledgehub-export.json"
 FORMAT = 1
-OWNED = ("wiki", "raw", "CLAUDE.md", "index.md", "log.md", "facts.jsonl", MANIFEST)  # what export writes
+OWNED = ("wiki", "raw", "CLAUDE.md", "index.md", "log.md", "facts.jsonl", "SOUL.md", MANIFEST)  # what export writes
 FIRST_EXPORT_OK = {"readme.md", "license"}      # a fresh GitHub repo may hold these; anything else is refused
 FACT_KEYS = ("key", "value", "as_of", "valid_to", "support", "evidence", "created")
 
@@ -61,18 +61,25 @@ def _mentions(line: str, rels: list[str]) -> bool:
     for rel in rels:
         path = rel[len("wiki/"):-len(".md")].lower()
         stem = path.rsplit("/", 1)[-1]
-        if rel.lower() in low or path in low or re.search(r"\[\[(?:[^\]|#\n]*/)?" + re.escape(stem) + r"(?:\.md)?[\]|#]", low):
+        if rel.lower() in low or ("/" in path and path in low) or re.search(r"\[\[(?:[^\]|#\n]*/)?" + re.escape(stem) + r"(?:\.md)?[\]|#]", low):
             return True
     return False
 
 
-def _clear_out(out: Path):
+def _clear_out(out: Path, full: bool):
     if not out.exists():
         out.mkdir(parents=True)
         return
     if not out.is_dir() or out.is_symlink():
         raise SystemExit(f"{out} is not a folder")
     if (out / MANIFEST).is_file():
+        try:
+            had_private = json.loads((out / MANIFEST).read_text()).get("private_included")
+        except (OSError, ValueError, AttributeError):
+            had_private = None
+        if had_private is not full:              # a share folder must never get private pages into its git history
+            raise SystemExit(f"{out} holds a {'full backup' if had_private else 'share'} export; "
+                             f"use another folder for a {'full backup' if full else 'share'}")
         for name in OWNED:
             p = out / name
             if p.is_dir() and not p.is_symlink():
@@ -94,7 +101,7 @@ def export_wiki(root: Path, agent: str, out: Path, full: bool = False) -> dict:
         if out == d or d in out.parents or out in d.parents:
             raise SystemExit("the export folder must be outside the memory folder and the agent's wiki")
     svc = MemoryService(root, agent)
-    _clear_out(out)
+    _clear_out(out, full)
 
     pages, left_out = 0, []
     for rel, p in list_pages(root, agent):
@@ -119,6 +126,9 @@ def export_wiki(root: Path, agent: str, out: Path, full: bool = False) -> dict:
     raw = raw_dir(root, agent)
     sources = _copy_tree(raw, out / "raw") if raw.is_dir() and not raw.is_symlink() else 0
 
+    soul = root / ".persona" / "agents" / agent / "SOUL.md"
+    if full and _regular(soul):
+        shutil.copyfile(soul, out / "SOUL.md")
     facts = 0
     if full:
         con = svc._db()
@@ -199,7 +209,7 @@ def import_wiki(root: Path, agent: str, source: str, replace: bool = False) -> d
         stage.mkdir()
         pages = _copy_tree(src / "wiki", stage / "wiki") if (src / "wiki").is_dir() else 0
         sources = _copy_tree(src / "raw", stage / "raw") if (src / "raw").is_dir() else 0
-        for name in ("CLAUDE.md", "index.md", "log.md", MANIFEST):
+        for name in ("CLAUDE.md", "index.md", "log.md", "SOUL.md", MANIFEST):
             if _regular(src / name):
                 shutil.copyfile(src / name, stage / name)
         (stage / "wiki").mkdir(exist_ok=True)
@@ -207,6 +217,10 @@ def import_wiki(root: Path, agent: str, source: str, replace: bool = False) -> d
             shutil.rmtree(dest)
         stage.rename(dest)
 
+    soul = root / ".persona" / "agents" / agent / "SOUL.md"
+    if _regular(dest / "SOUL.md") and not soul.exists():     # a backup brings the agent's soul file back
+        soul.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(dest / "SOUL.md", soul)
     lf = root / "layout.json"                       # an import always uses the wiki/ layout
     if lf.is_file():
         conf = json.loads(lf.read_text())
@@ -242,3 +256,202 @@ def import_wiki(root: Path, agent: str, source: str, replace: bool = False) -> d
     con.close()
     return {"agent": agent, "wiki": str(dest), "from": manifest.get("agent"), "exported": manifest.get("exported"),
             "pages": pages, "sources": sources, "facts": len(facts), "warning": warning}
+
+
+# ---------- managing wikis: list, delete ----------
+INDEX_SUFFIXES = (".db", ".db-wal", ".db-shm", ".npy", ".json", ".files.json", ".sources.json")
+
+
+def repos_dir(root: Path) -> Path:
+    """Where backup and share folders live: next to the memory folder, e.g. ~/agentknowledgehub-repos."""
+    root = Path(root).expanduser()
+    return root.parent / f"{root.name.lstrip('.')}-repos"
+
+
+def _origin(folder: Path) -> str:
+    if not (folder / ".git").exists():
+        return ""
+    r = subprocess.run(["git", "-C", str(folder), "remote", "get-url", "origin"], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def wiki_list(root: Path) -> list[dict]:
+    """Every wiki in the memory folder. Read-only: creates nothing."""
+    root = Path(root).expanduser()
+    out = []
+    for p in sorted(root.iterdir()) if root.is_dir() else []:
+        if not p.is_dir() or p.name.startswith("."):
+            continue
+        if p.is_symlink():
+            kind = f"linked folder {p.resolve()}"
+        elif (p / MANIFEST).is_file():
+            try:
+                m = json.loads((p / MANIFEST).read_text())
+                kind = f"imported from '{m.get('agent')}' (exported {m.get('exported')})"
+            except (OSError, ValueError, AttributeError):
+                kind = "imported"
+        else:
+            kind = "own"
+        out.append({"name": p.name, "pages": len(list_pages(root, p.name)), "kind": kind,
+                    "backup": _origin(repos_dir(root) / f"{p.name}-backup"),
+                    "share": _origin(repos_dir(root) / f"{p.name}-share")})
+    return out
+
+
+def wiki_delete(root: Path, agent: str, yes: bool = False) -> dict:
+    """Move a wiki to <root>/.trash (a linked folder only loses its link; its files are never touched) and drop
+    everything kept about it in .index: search index files, facts, rules, cached answers, proposals."""
+    import sqlite3
+    import time
+    from .server import check_agent
+    root = Path(root).expanduser()
+    check_agent(agent)
+    p = root / agent
+    if not (p.is_dir() and not agent.startswith(".")):
+        raise SystemExit(f"no wiki named {agent!r} in {root}")
+    linked = p.is_symlink()
+    pages = len(list_pages(root, agent))
+    what = (f"the link to {p.resolve()} (the folder itself is kept)" if linked
+            else f"{p} ({pages} pages) to {root / '.trash'}")
+    if not yes:
+        raise SystemExit(f"this removes wiki {agent!r}: {what}, plus its search index, facts, rules and cached "
+                         "answers. Run again with --yes to do it")
+    idx = root / ".index"
+    for name, tables in (("memservice.db", ("fact", "rule", "search_cache", "persona_proposal")),
+                         ("proposals.db", ("proposal",))):
+        if (idx / name).is_file():
+            con = sqlite3.connect(idx / name, timeout=30)
+            with con:
+                for t in tables:
+                    try:
+                        con.execute(f"delete from {t} where ns = ?", (agent,))
+                    except sqlite3.OperationalError:          # table not created yet
+                        pass
+            con.close()
+    for suf in INDEX_SUFFIXES:
+        (idx / f"{agent}{suf}").unlink(missing_ok=True)
+    lf = root / "layout.json"
+    if lf.is_file():
+        conf = json.loads(lf.read_text())
+        if conf.pop(agent, None) is not None:
+            lf.write_text(json.dumps(conf, indent=1))
+    trash = ""
+    if linked:
+        p.unlink()
+    else:
+        dst = root / ".trash" / f"{agent}-{time.strftime('%Y%m%d-%H%M%S')}"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        p.rename(dst)
+        trash = str(dst)
+    still = []                                    # grants a later wiki of the same name would inherit
+    try:
+        acl = json.loads((idx / "acl.json").read_text())
+        if isinstance(acl, dict) and (agent in acl or any(isinstance(v, dict) and any(
+                isinstance(w, list) and agent in w for w in v.values()) for v in acl.values())):
+            still.append(str(idx / "acl.json"))
+    except (OSError, ValueError):
+        pass
+    try:
+        if agent in json.loads((idx / "tokens.json").read_text()).values():
+            still.append(str(idx / "tokens.json"))
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {"agent": agent, "linked": linked, "trash": trash, "still_named_in": still}
+
+
+# ---------- private GitHub repos: backup, share ----------
+REPO_NAME = re.compile(r"(?:[A-Za-z0-9-]+/)?[A-Za-z0-9_.-]+")
+USER_NAME = re.compile(r"[A-Za-z0-9-]+")
+
+
+def _gh(*args: str) -> subprocess.CompletedProcess:
+    """Run the GitHub CLI (one place, so tests can replace it)."""
+    try:
+        return subprocess.run(["gh", *args], capture_output=True, text=True)
+    except FileNotFoundError:
+        raise SystemExit("the GitHub CLI `gh` is not installed (https://cli.github.com); install it and run "
+                         "`gh auth login`, or pass --repo <git URL> of a repo you created yourself") from None
+
+
+def _git(folder: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    r = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True)
+    if check and r.returncode:
+        raise SystemExit(f"git {args[0]} failed: {(r.stderr or r.stdout).strip()}")
+    return r
+
+
+def _is_remote(repo: str) -> bool:
+    return _is_url(repo) or repo.startswith(("/", "~", "."))
+
+
+def _connect(folder: Path, repo: str) -> str:
+    """Give the folder an `origin`: a git URL as is, or a GitHub repo name, created private if it doesn't exist.
+    Returns owner/name for a GitHub repo, "" for a plain URL."""
+    if _is_remote(repo):
+        _git(folder, "remote", "add", "origin", repo)
+        return ""
+    if not REPO_NAME.fullmatch(repo):
+        raise SystemExit(f"bad repo name {repo!r}: use name or owner/name")
+    if _gh("auth", "status").returncode:
+        raise SystemExit("`gh` is not logged in: run `gh auth login`, or pass --repo <git URL>")
+    v = _gh("repo", "view", repo, "--json", "nameWithOwner,visibility,url")
+    if v.returncode == 0:
+        info = json.loads(v.stdout)
+        if info.get("visibility") != "PRIVATE":
+            raise SystemExit(f"GitHub repo {info.get('nameWithOwner')} exists and is not private; pick another name")
+        _git(folder, "remote", "add", "origin", info["url"])
+        return info["nameWithOwner"]
+    c = _gh("repo", "create", repo, "--private", "--source", str(folder), "--remote", "origin")
+    if c.returncode:
+        raise SystemExit(f"could not create the private repo {repo}: {c.stderr.strip()}")
+    v = _gh("repo", "view", repo, "--json", "nameWithOwner")
+    return json.loads(v.stdout)["nameWithOwner"] if v.returncode == 0 else repo
+
+
+def _publish(root: Path, agent: str, full: bool, repo: str | None) -> dict:
+    root = Path(root).expanduser()
+    folder = repos_dir(root) / f"{agent}-{'backup' if full else 'share'}"
+    r = export_wiki(root, agent, folder, full=full)
+    if not (folder / ".git").exists():
+        _git(folder, "init", "-q")
+    _git(folder, "add", "-A")
+    committed = False
+    if _git(folder, "diff", "--cached", "--quiet", check=False).returncode:
+        who = [] if _git(folder, "config", "user.email", check=False).stdout.strip() else \
+            ["-c", "user.name=agentknowledgehub", "-c", "user.email=agentknowledgehub@localhost"]
+        msg = f"{'backup' if full else 'share'} of wiki {agent}, {r['exported']}"
+        subprocess.run(["git", "-C", str(folder), *who, "commit", "-qm", msg], check=True, capture_output=True)
+        committed = True
+    origin, slug = _origin(folder), ""
+    if not origin:
+        slug = _connect(folder, repo or f"{agent}-knowledge{'-backup' if full else ''}")
+        origin = _origin(folder)
+    elif repo and repo not in origin:
+        raise SystemExit(f"{folder} already pushes to {origin}; leave out --repo, or delete that folder to start over")
+    if _git(folder, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode == 0:
+        _git(folder, "push", "-q", "-u", "origin", "HEAD")
+    return {**r, "folder": str(folder), "remote": origin, "slug": slug, "committed": committed}
+
+
+def backup(root: Path, agent: str, repo: str | None = None) -> dict:
+    """Full export (private pages, facts, soul file) committed and pushed to a private repo."""
+    return _publish(root, agent, True, repo)
+
+
+def share(root: Path, agent: str, repo: str | None = None, users: list[str] | None = None) -> dict:
+    """Shareable export (no private pages) committed and pushed to its own private repo; invites users read-only."""
+    for u in users or []:
+        if not USER_NAME.fullmatch(u):
+            raise SystemExit(f"bad GitHub user name {u!r}")
+    r = _publish(root, agent, False, repo)
+    if users:
+        slug = r["slug"] or next((m.group(1) for m in [re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$",
+                                                                  r["remote"])] if m), "")
+        if not slug:
+            raise SystemExit(f"pushed, but {r['remote']} is not a GitHub repo: invite people there yourself")
+        for u in users:
+            g = _gh("api", "-X", "PUT", f"repos/{slug}/collaborators/{u}", "-f", "permission=pull")
+            if g.returncode:
+                raise SystemExit(f"could not invite {u}: {g.stderr.strip()}")
+        r["invited"] = list(users)
+    return r

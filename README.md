@@ -208,34 +208,44 @@ agentknowledgehub serve --http --port 8787             # listens on 127.0.0.1 on
 
 and point each client at `http://127.0.0.1:8787/mcp` with `Authorization: Bearer <its token>`.
 
-## Sharing a wiki with other people
-
-`export` copies one agent's wiki into a plain folder you can keep in a private git repo. `import` adds such a
-folder, or the repo's URL, to someone else's memory as a wiki of its own, next to theirs.
+## Managing, backing up and sharing wikis
 
 ```
-# you: export the wiki "research" and push it to a private GitHub repo
-agentknowledgehub export --agent research --out ~/research-wiki
-cd ~/research-wiki && git init && git add -A && git commit -m "research wiki"
-gh repo create research-wiki --private --source . --push
-gh api -X PUT repos/<you>/research-wiki/collaborators/<friend> -f permission=pull   # invite a friend, read-only
+agentknowledgehub list                                   # every wiki: pages, own / linked / imported, its repos
+agentknowledgehub delete --agent old --yes               # moves it to ~/.agentknowledgehub/.trash
+agentknowledgehub backup --agent research                # full copy to a private GitHub repo
+agentknowledgehub share --agent research --with bob      # copy without private pages, bob invited read-only
+agentknowledgehub import <folder or git URL> --agent alice-research
+```
 
-# your friend: add it as the wiki "alice-research" and let their agent read it
-agentknowledgehub import https://github.com/<you>/research-wiki --agent alice-research
+`backup` and `share` need the GitHub CLI (`gh auth login` once), or `--repo <git URL>` of a repo you made yourself.
+Each keeps a local copy in `~/agentknowledgehub-repos/<agent>-backup` or `<agent>-share` and pushes it.
+
+**Back up in case your machine fails.** `backup` exports everything (private pages, superseded rules, dated facts
+and the agent's `SOUL.md`), commits, creates the private repo `<agent>-knowledge-backup` the first time (it refuses
+a repo that is not private) and pushes. Run it again whenever you like; it commits only what changed. On a new
+machine: `agentknowledgehub import https://github.com/<you>/<agent>-knowledge-backup --agent <agent>`.
+
+**Share with other people.** `share` pushes to a separate private repo, `<agent>-knowledge`, and `--with` invites
+GitHub users with read-only access. Your friend adds it next to their own wikis:
+
+```
+agentknowledgehub import https://github.com/<you>/research-knowledge --agent alice-research
 #   then in ~/.agentknowledgehub/.index/acl.json: {"alice-research": {"read": ["me"]}}
 #   and search with memory_search scope="all" (or scope="alice-research")
 ```
 
-- **What goes out:** pages, `index.md`, `log.md`, the wiki rules (`CLAUDE.md`) and `raw/` sources. Private pages
-  (`wiki/private/`, `private: true`) and superseded rule pages are left out, and so are `index.md` / `log.md`
-  lines that link to them. `raw/` files have no private flag: check them before you push.
-- **What stays home:** search indexes, the answer cache, proposals, tokens, `acl.json` and `.persona/`.
-- **Updates:** run `export` again into the same folder (it is refreshed in place and its `.git` is kept), commit
-  and push. Your friend runs the same `import` with `--replace`.
-- **Safe by default:** `import` never overwrites a wiki it did not create, and `export` only writes to an empty
-  folder or one holding an earlier export.
-- **Backup of your own memory:** `export --all` also keeps private pages, superseded rules and dated facts
-  (`facts.jsonl`). Keep such a repo private. On a new machine, `import` it under the same agent name.
+To update, run `share` again; your friend runs the same `import` with `--replace`.
+
+- **What a share leaves out:** private pages (`wiki/private/`, `private: true`), superseded rule pages, and
+  `index.md` / `log.md` lines that link to them. `raw/` files have no private flag: check them before sharing.
+- **What never leaves the machine:** search indexes, the answer cache, proposals, tokens, `acl.json` and your
+  `.persona/user/` profile. Only Markdown pages are copied, not images or other attachments.
+- **Safe by default:** `import` never overwrites a wiki it did not create. `delete` asks for `--yes`, moves the
+  folder to `.trash` (a linked folder only loses its link; its files are untouched) and tells you if `acl.json` or
+  `tokens.json` still name the wiki. A backup folder and a share folder are never mixed.
+- **Without GitHub:** `export --agent X --out DIR [--all]` writes the same folder for any git host or a USB disk;
+  `import DIR --agent X` reads it back.
 
 ## ChatGPT and claude.ai
 

@@ -1,4 +1,4 @@
-"""Command line: agentknowledgehub init | serve | tokens | export | import."""
+"""Command line: agentknowledgehub init | serve | tokens | list | delete | export | import | backup | share."""
 from __future__ import annotations
 
 import argparse
@@ -68,6 +68,48 @@ def _import(a):
         print(f"indexed: {FleetMemory(root, a.agent).index(a.agent).build(background=False)}")
 
 
+def _list(a):
+    from .share import wiki_list
+    rows = wiki_list(Path(a.root))
+    if not rows:
+        print(f"no wikis in {Path(a.root).expanduser()}; create one with: agentknowledgehub init --agent <name>")
+    for r in rows:
+        extra = "".join(f"\n    {k}: {r[k]}" for k in ("backup", "share") if r[k])
+        print(f"{r['name']}: {r['pages']} pages, {r['kind']}{extra}")
+
+
+def _delete(a):
+    from .share import wiki_delete
+    r = wiki_delete(Path(a.root), a.agent, yes=a.yes)
+    print(f"removed the link to wiki '{r['agent']}' (its folder is untouched)" if r["linked"]
+          else f"moved wiki '{r['agent']}' to {r['trash']} (delete that folder to free the space)")
+    for f in r["still_named_in"]:
+        print(f"note: {f} still names '{r['agent']}'; edit it so a new wiki of that name gets no old access")
+
+
+def _published(r, what):
+    print(f"{what} of wiki '{r['agent']}': {r['pages']} pages" + (f", {r['facts']} facts" if r["facts"] else "")
+          + f" -> {r['remote']}" + ("" if r["committed"] else " (no changes since last time)"))
+    print(f"local copy: {r['folder']}")
+
+
+def _backup(a):
+    from .share import backup
+    r = backup(Path(a.root), a.agent, a.repo)
+    _published(r, "backup")
+    print(f"restore on a new machine: agentknowledgehub import {r['remote']} --agent {r['agent']}")
+
+
+def _share(a):
+    from .share import share
+    r = share(Path(a.root), a.agent, a.repo, a.users)
+    _published(r, "share")
+    print(f"left out {r['left_out']} private or superseded pages; check raw/ sources in {r['folder']}")
+    if r.get("invited"):
+        print(f"invited (read-only): {', '.join(r['invited'])}; they accept the invite on GitHub")
+    print(f"they add it with: agentknowledgehub import {r['remote']} --agent <name>")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="agentknowledgehub", description="Local MCP memory server for AI agents.")
     p.add_argument("--version", action="version", version=f"%(prog)s {__import__('agentknowledgehub').__version__}")
@@ -107,6 +149,30 @@ def main(argv=None):
     s.add_argument("--replace", action="store_true", help="update a wiki imported earlier under this name")
     s.add_argument("--no-index", action="store_true", help="skip building the index (and the model download)")
     s.set_defaults(fn=_import)
+
+    s = sub.add_parser("list", help="list the wikis in the memory folder")
+    s.add_argument("--root", default=str(DEFAULT_ROOT))
+    s.set_defaults(fn=_list)
+
+    s = sub.add_parser("delete", help="remove a wiki (moved to <root>/.trash; a linked folder only loses its link)")
+    s.add_argument("--root", default=str(DEFAULT_ROOT))
+    s.add_argument("--agent", required=True)
+    s.add_argument("--yes", action="store_true", help="really do it")
+    s.set_defaults(fn=_delete)
+
+    s = sub.add_parser("backup", help="push a full copy of a wiki (private pages, facts) to a private GitHub repo")
+    s.add_argument("--root", default=str(DEFAULT_ROOT))
+    s.add_argument("--agent", default=DEFAULT_AGENT)
+    s.add_argument("--repo", help="GitHub repo name (default <agent>-knowledge-backup, created private) or a git URL")
+    s.set_defaults(fn=_backup)
+
+    s = sub.add_parser("share", help="push a wiki without its private pages to a private GitHub repo and invite people")
+    s.add_argument("--root", default=str(DEFAULT_ROOT))
+    s.add_argument("--agent", default=DEFAULT_AGENT)
+    s.add_argument("--repo", help="GitHub repo name (default <agent>-knowledge, created private) or a git URL")
+    s.add_argument("--with", dest="users", nargs="+", default=[], metavar="USER",
+                   help="GitHub users to invite with read-only access")
+    s.set_defaults(fn=_share)
 
     a = p.parse_args(argv)
     a.fn(a)
