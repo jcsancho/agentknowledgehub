@@ -1,6 +1,7 @@
 """export / import: private pages stay home, exports refresh in place, imports never clobber a local wiki."""
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -285,3 +286,62 @@ def test_share_to_plain_git_url(home, tmp_path):
 def test_repo_names_that_look_like_options_are_refused(home, fake_gh, repo):
     with pytest.raises(SystemExit, match="bad repo name"):
         share_mod.backup(home, "me", repo)
+
+
+# ---------- whole-memory backup ----------
+def test_backup_everything_and_restore_on_new_machine(home, tmp_path, fake_gh, capsys):
+    remotes, calls = fake_gh
+    v = ensure_root(home, "coding")
+    (v / "wiki" / "notes" / "kestrel.md").write_text("# Kestrel\n\nThe Kestrel cache cut latency by 40 ms.\n")
+    MemoryService(home, "coding").fact_record("cache.ms", "40", "wiki/notes/kestrel.md", "2026-12-02")
+    (home / ".persona" / "user" / "PERSONA.md").write_text("# About me\n- Name: Test User\n")
+    (home / ".index" / "acl.json").write_text(json.dumps({"coding": {"read": ["me"]}}))
+    (home / ".index" / "tokens.json").write_text(json.dumps({"secret-token": "me"}))
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "idea.md").write_text("# Idea\n")
+    link_vault(home, "notes", vault)
+
+    (home / ".persona" / "agents" / "me" / "SOUL.md").write_text("# me\n- Mission: remember routers\n")
+    main(["backup", "--root", str(home)])
+    assert any(c[:2] == ("repo", "create") and "knowledge-backup" in c for c in calls)
+    out = capsys.readouterr().out
+    assert "backup of 3 wikis (coding, me, notes)" in out and "agentknowledgehub import file://" in out
+    bare = remotes / "knowledge-backup.git"
+    tree = subprocess.run(["git", "-C", str(bare), "ls-tree", "-r", "--name-only", "HEAD"],
+                          capture_output=True, text=True).stdout
+    assert "wikis/me/wiki/Private/diary.md" in tree and "wikis/notes/wiki/idea.md" in tree
+    assert "acl.json" in tree and "persona/user/PERSONA.md" in tree and "tokens" not in tree
+
+    new = tmp_path / "newmachine"
+    ensure_root(new, "me")                                         # a fresh install: empty "me" wiki, template profile
+    main(["import", f"file://{bare}", "--root", str(new), "--no-index"])
+    assert "restored 3 wikis" in capsys.readouterr().out
+    assert MemoryService(new, "me").fact_current("router.score")["current"]["value"] == "81.5%"
+    assert MemoryService(new, "coding").fact_current("cache.ms")["current"]["value"] == "40"
+    assert (new / "notes" / "wiki" / "idea.md").is_file() and not (new / "notes").is_symlink()
+    assert "Test User" in (new / ".persona" / "user" / "PERSONA.md").read_text()
+    assert "remember routers" in (new / ".persona" / "agents" / "me" / "SOUL.md").read_text()
+    assert json.loads((new / ".index" / "acl.json").read_text()) == {"coding": {"read": ["me"]}}
+    assert not (new / ".index" / "tokens.json").exists()
+
+
+def test_backup_everything_drops_deleted_wikis(home, fake_gh):
+    ensure_root(home, "old")
+    share_mod.backup(home)
+    wiki_delete(home, "old", yes=True)
+    r = share_mod.backup(home)
+    assert r["agents"] == ["me"] and not (Path(r["folder"]) / "wikis" / "old").exists()
+
+
+def test_restore_everything_refuses_clashes_before_touching_anything(home, tmp_path):
+    out = tmp_path / "all"
+    share_mod.export_all(home, out)
+    other = tmp_path / "other"
+    ensure_root(other, "me")
+    (other / "me" / "wiki" / "mine.md").write_text("# Mine\n")
+    with pytest.raises(SystemExit, match="already exist"):
+        share_mod.import_all(other, str(out))
+    assert (other / "me" / "wiki" / "mine.md").is_file()
+    with pytest.raises(SystemExit, match="not a whole-memory backup"):
+        share_mod.import_all(other, str(tmp_path / "share"))

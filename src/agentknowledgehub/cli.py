@@ -52,20 +52,33 @@ def _export(a):
 
 
 def _import(a):
-    from .share import import_wiki
+    from .share import import_all, import_wiki
     root = Path(a.root).expanduser()
-    r = import_wiki(root, a.agent, a.source, replace=a.replace)
-    print(f"imported '{r['from']}' (exported {r['exported']}) as wiki '{r['agent']}': {r['wiki']}; "
-          f"{r['pages']} pages, {r['sources']} sources, {r['facts']} facts")
-    if r["warning"]:
-        print("warning: " + r["warning"])
-    print(f"other agents can't read it yet: add {json.dumps({r['agent']: {'read': ['<your agent>']}})} to "
-          f"{root / '.index' / 'acl.json'}, then search it with memory_search scope=\"all\" or "
-          f"scope=\"{r['agent']}\"")
+    if a.agent:
+        r = import_wiki(root, a.agent, a.source, replace=a.replace)
+        print(f"imported '{r['from']}' (exported {r['exported']}) as wiki '{r['agent']}': {r['wiki']}; "
+              f"{r['pages']} pages, {r['sources']} sources, {r['facts']} facts")
+        if r["warning"]:
+            print("warning: " + r["warning"])
+        print(f"other agents can't read it yet: add {json.dumps({r['agent']: {'read': ['<your agent>']}})} to "
+              f"{root / '.index' / 'acl.json'}, then search it with memory_search scope=\"all\" or "
+              f"scope=\"{r['agent']}\"")
+        agents = [a.agent]
+    else:
+        r = import_all(root, a.source, replace=a.replace)
+        agents = r["agents"]
+        print(f"restored {len(agents)} wikis from the backup of {r['exported']}: {', '.join(agents)}; "
+              f"{r['pages']} pages, {r['facts']} facts")
+        for w in r["warnings"]:
+            print("warning: " + w)
+        for f in r["kept"]:
+            print(f"kept this machine's {f} (the backup has a different one)")
+        print("HTTP mode tokens are never backed up: make new ones with agentknowledgehub tokens --agents ...")
     if not a.no_index:
         from .fleet import FleetMemory
         print("building the search index (first run downloads a ~65 MB embedding model)...", flush=True)
-        print(f"indexed: {FleetMemory(root, a.agent).index(a.agent).build(background=False)}")
+        for ag in agents:
+            print(f"indexed {ag}: {FleetMemory(root, ag).index(ag).build(background=False)}")
 
 
 def _list(a):
@@ -96,8 +109,14 @@ def _published(r, what):
 def _backup(a):
     from .share import backup
     r = backup(Path(a.root), a.agent, a.repo)
-    _published(r, "backup")
-    print(f"restore on a new machine: agentknowledgehub import {r['remote']} --agent {r['agent']}")
+    if a.agent:
+        _published(r, "backup")
+        print(f"restore on a new machine: agentknowledgehub import {r['remote']} --agent {r['agent']}")
+        return
+    print(f"backup of {len(r['agents'])} wikis ({', '.join(r['agents'])}): {r['pages']} pages, {r['facts']} facts, "
+          f"profile and acl.json -> {r['remote']}" + ("" if r["committed"] else " (no changes since last time)"))
+    print(f"local copy: {r['folder']}")
+    print(f"restore on a new machine: agentknowledgehub import {r['remote']}")
 
 
 def _share(a):
@@ -142,11 +161,11 @@ def main(argv=None):
                    help="backup of your own memory: also private pages, superseded rules and dated facts")
     s.set_defaults(fn=_export)
 
-    s = sub.add_parser("import", help="add an exported wiki (folder or git URL) to this memory as its own wiki")
-    s.add_argument("source", help="export folder, or git URL such as https://github.com/alice/research-wiki")
+    s = sub.add_parser("import", help="add an exported wiki, or restore a whole backup (folder or git URL)")
+    s.add_argument("source", help="export or backup folder, or git URL such as https://github.com/alice/research-wiki")
     s.add_argument("--root", default=str(DEFAULT_ROOT))
-    s.add_argument("--agent", required=True, help="name for the imported wiki, e.g. alice")
-    s.add_argument("--replace", action="store_true", help="update a wiki imported earlier under this name")
+    s.add_argument("--agent", help="name for one imported wiki, e.g. alice; leave out to restore a whole-memory backup")
+    s.add_argument("--replace", action="store_true", help="update wikis imported or restored earlier")
     s.add_argument("--no-index", action="store_true", help="skip building the index (and the model download)")
     s.set_defaults(fn=_import)
 
@@ -160,10 +179,11 @@ def main(argv=None):
     s.add_argument("--yes", action="store_true", help="really do it")
     s.set_defaults(fn=_delete)
 
-    s = sub.add_parser("backup", help="push a full copy of a wiki (private pages, facts) to a private GitHub repo")
+    s = sub.add_parser("backup", help="push a full copy of every wiki (or one) to a private GitHub repo")
     s.add_argument("--root", default=str(DEFAULT_ROOT))
-    s.add_argument("--agent", default=DEFAULT_AGENT)
-    s.add_argument("--repo", help="GitHub repo name (default <agent>-knowledge-backup, created private) or a git URL")
+    s.add_argument("--agent", help="back up only this wiki (default: all wikis, their facts, profile and acl.json)")
+    s.add_argument("--repo", help="GitHub repo name (default knowledge-backup, or <agent>-knowledge-backup with "
+                                  "--agent; created private) or a git URL")
     s.set_defaults(fn=_backup)
 
     s = sub.add_parser("share", help="push a wiki without its private pages to a private GitHub repo and invite people")

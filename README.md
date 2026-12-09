@@ -213,18 +213,29 @@ and point each client at `http://127.0.0.1:8787/mcp` with `Authorization: Bearer
 ```
 agentknowledgehub list                                   # every wiki: pages, own / linked / imported, its repos
 agentknowledgehub delete --agent old --yes               # moves it to ~/.agentknowledgehub/.trash
-agentknowledgehub backup --agent research                # full copy to a private GitHub repo
-agentknowledgehub share --agent research --with bob      # copy without private pages, bob invited read-only
+agentknowledgehub backup                                 # everything, to one private GitHub repo
+agentknowledgehub import <backup URL>                    # restore everything on a new machine
+agentknowledgehub share --agent research --with bob      # one wiki without private pages, bob invited read-only
 agentknowledgehub import <folder or git URL> --agent alice-research
 ```
 
 `backup` and `share` need the GitHub CLI (`gh auth login` once), or `--repo <git URL>` of a repo you made yourself.
-Each keeps a local copy in `~/agentknowledgehub-repos/<agent>-backup` or `<agent>-share` and pushes it.
+They keep a local copy in `~/agentknowledgehub-repos/` and push it.
 
-**Back up in case your machine fails.** `backup` exports everything (private pages, superseded rules, dated facts
-and the agent's `SOUL.md`), commits, creates the private repo `<agent>-knowledge-backup` the first time (it refuses
-a repo that is not private) and pushes. Run it again whenever you like; it commits only what changed. On a new
-machine: `agentknowledgehub import https://github.com/<you>/<agent>-knowledge-backup --agent <agent>`.
+**Back up in case your machine fails.** All agents share one memory folder, so `backup` saves all of it to one
+private repo, `knowledge-backup` (created the first time; it refuses a repo that is not private): every wiki with
+its private pages, superseded rules, dated facts and `SOUL.md`, your `.persona/user/` profile and `acl.json`.
+Linked folders are copied too. Run it again whenever you like; it commits only what changed, and wikis you
+deleted leave the backup. On a new machine:
+
+```
+agentknowledgehub import https://github.com/<you>/knowledge-backup
+```
+
+It restores every wiki and rebuilds the search indexes. An empty wiki, like the one a fresh install creates, is
+filled in; if a wiki of the same name already has pages, it stops before changing anything, and keeps this machine's own profile or `acl.json` if they differ from the backup. HTTP-mode
+tokens are never backed up: make new ones with `agentknowledgehub tokens`. `backup --agent X` saves one wiki to
+`X-knowledge-backup`; restore it with `import <URL> --agent X`.
 
 **Share with other people.** `share` pushes to a separate private repo, `<agent>-knowledge`, and `--with` invites
 GitHub users with read-only access. Your friend adds it next to their own wikis:
@@ -239,8 +250,8 @@ To update, run `share` again; your friend runs the same `import` with `--replace
 
 - **What a share leaves out:** private pages (`wiki/private/`, `private: true`), superseded rule pages, and
   `index.md` / `log.md` lines that link to them. `raw/` files have no private flag: check them before sharing.
-- **What never leaves the machine:** search indexes, the answer cache, proposals, tokens, `acl.json` and your
-  `.persona/user/` profile. Only Markdown pages are copied, not images or other attachments.
+- **What never leaves the machine:** search indexes, the answer cache, proposals and tokens; a share also leaves
+  out `acl.json` and your profile. Only Markdown pages are copied, not images or other attachments.
 - **Safe by default:** `import` never overwrites a wiki it did not create. `delete` asks for `--yes`, moves the
   folder to `.trash` (a linked folder only loses its link; its files are untouched) and tells you if `acl.json` or
   `tokens.json` still name the wiki. A backup folder and a share folder are never mixed.

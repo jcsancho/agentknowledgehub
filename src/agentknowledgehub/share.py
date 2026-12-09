@@ -148,6 +148,14 @@ def export_wiki(root: Path, agent: str, out: Path, full: bool = False) -> dict:
     return {**manifest, "out": str(out), "left_out": len(left_out)}
 
 
+def _empty_wiki(root: Path, agent: str) -> bool:
+    """A wiki that holds nothing yet (e.g. the one a fresh install creates): no pages, no filed sources."""
+    p = root / agent
+    raw = p / "raw"
+    return (p.is_dir() and not p.is_symlink() and not list_pages(root, agent)
+            and not (raw.is_dir() and any(raw.rglob("*"))))
+
+
 def _is_url(s: str) -> bool:
     return "://" in s or bool(re.match(r"^[\w.-]+@[\w.-]+:", s))
 
@@ -180,9 +188,10 @@ def import_wiki(root: Path, agent: str, source: str, replace: bool = False) -> d
     check_agent(agent)
     _check_name(root, agent)
     dest = root / agent
-    if dest.is_symlink() or (dest.exists() and not (dest / MANIFEST).is_file()):
+    empty = _empty_wiki(root, agent)                # an empty wiki (fresh install) may be filled
+    if dest.is_symlink() or (dest.exists() and not empty and not (dest / MANIFEST).is_file()):
         raise SystemExit(f"{dest} is already a wiki that was not imported; pick another --agent name")
-    if dest.exists() and not replace:
+    if dest.exists() and not empty and not replace:
         raise SystemExit(f"{dest} was imported before; add --replace to update it from {source}")
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -218,7 +227,9 @@ def import_wiki(root: Path, agent: str, source: str, replace: bool = False) -> d
         stage.rename(dest)
 
     soul = root / ".persona" / "agents" / agent / "SOUL.md"
-    if _regular(dest / "SOUL.md") and not soul.exists():     # a backup brings the agent's soul file back
+    from .init import AGENT_SOUL
+    if _regular(dest / "SOUL.md") and (not soul.exists() or soul.read_text() == AGENT_SOUL.format(agent=agent)):
+        # a backup brings the agent's soul file back (over the untouched template only)
         soul.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(dest / "SOUL.md", soul)
     lf = root / "layout.json"                       # an import always uses the wiki/ layout
@@ -408,10 +419,8 @@ def _connect(folder: Path, repo: str) -> str:
     return json.loads(v.stdout)["nameWithOwner"] if v.returncode == 0 else repo
 
 
-def _publish(root: Path, agent: str, full: bool, repo: str | None) -> dict:
-    root = Path(root).expanduser()
-    folder = repos_dir(root) / f"{agent}-{'backup' if full else 'share'}"
-    r = export_wiki(root, agent, folder, full=full)
+def _push(folder: Path, msg: str, repo: str | None, default_repo: str) -> dict:
+    """Commit what changed in folder and push it to its origin (created as a private repo the first time)."""
     if not (folder / ".git").exists():
         _git(folder, "init", "-q")
     _git(folder, "add", "-A")
@@ -419,23 +428,123 @@ def _publish(root: Path, agent: str, full: bool, repo: str | None) -> dict:
     if _git(folder, "diff", "--cached", "--quiet", check=False).returncode:
         who = [] if _git(folder, "config", "user.email", check=False).stdout.strip() else \
             ["-c", "user.name=agentknowledgehub", "-c", "user.email=agentknowledgehub@localhost"]
-        msg = f"{'backup' if full else 'share'} of wiki {agent}, {r['exported']}"
         subprocess.run(["git", "-C", str(folder), *who, "commit", "-qm", msg], check=True, capture_output=True)
         committed = True
     origin, slug = _origin(folder), ""
     if not origin:
-        slug = _connect(folder, repo or f"{agent}-knowledge{'-backup' if full else ''}")
+        slug = _connect(folder, repo or default_repo)
         origin = _origin(folder)
     elif repo and repo not in origin:
         raise SystemExit(f"{folder} already pushes to {origin}; leave out --repo, or delete that folder to start over")
     if _git(folder, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode == 0:
         _git(folder, "push", "-q", "-u", "origin", "HEAD")
-    return {**r, "folder": str(folder), "remote": origin, "slug": slug, "committed": committed}
+    return {"folder": str(folder), "remote": origin, "slug": slug, "committed": committed}
 
 
-def backup(root: Path, agent: str, repo: str | None = None) -> dict:
-    """Full export (private pages, facts, soul file) committed and pushed to a private repo."""
-    return _publish(root, agent, True, repo)
+def _publish(root: Path, agent: str, full: bool, repo: str | None) -> dict:
+    root = Path(root).expanduser()
+    kind = "backup" if full else "share"
+    folder = repos_dir(root) / f"{agent}-{kind}"
+    r = export_wiki(root, agent, folder, full=full)
+    return {**r, **_push(folder, f"{kind} of wiki {agent}, {r['exported']}", repo,
+                         f"{agent}-knowledge{'-backup' if full else ''}")}
+
+
+# ---------- everything: all wikis, their facts and rules, profile, soul files, acl.json ----------
+ALL_MANIFEST = "agentknowledgehub-backup.json"
+
+
+def export_all(root: Path, out: Path) -> dict:
+    """Full export of every wiki into out/wikis/<agent>/, plus .persona/ and acl.json. Never tokens.json."""
+    root, out = Path(root).expanduser(), Path(out).expanduser().resolve()
+    agents = [r["name"] for r in wiki_list(root)]
+    if not agents:
+        raise SystemExit(f"no wikis in {root}")
+    if out.exists() and any(not p.name.startswith(".") for p in out.iterdir()) and not (out / ALL_MANIFEST).is_file():
+        raise SystemExit(f"{out} is not empty and holds no earlier backup ({ALL_MANIFEST}); pick an empty folder")
+    out.mkdir(parents=True, exist_ok=True)
+    wikis = out / "wikis"
+    if wikis.is_dir():                              # wikis deleted since the last backup leave it too
+        for d in wikis.iterdir():
+            if d.is_dir() and d.name not in agents and (d / MANIFEST).is_file():
+                shutil.rmtree(d)
+    totals = {"pages": 0, "facts": 0}
+    for a in agents:
+        r = export_wiki(root, a, wikis / a, full=True)
+        totals["pages"] += r["pages"]; totals["facts"] += r["facts"]
+    for p in ("persona", "acl.json"):
+        q = out / p
+        if q.is_dir():
+            shutil.rmtree(q)
+        elif q.exists():
+            q.unlink()
+    user = root / ".persona" / "user"
+    if user.is_dir() and not user.is_symlink():
+        _copy_tree(user, out / "persona" / "user")
+    acl = root / ".index" / "acl.json"
+    if _regular(acl):
+        shutil.copyfile(acl, out / "acl.json")
+    manifest = {"format": FORMAT, "exported": datetime.date.today().isoformat(), "agents": agents, **totals}
+    (out / ALL_MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n")
+    return {**manifest, "out": str(out)}
+
+
+def import_all(root: Path, source: str, replace: bool = False) -> dict:
+    """Restore a whole-memory backup (folder or git URL). Checks every wiki name first, so nothing is half-restored
+    because of a clash. Profile files and acl.json are restored only where this machine has none of its own."""
+    from .init import PERSONA, USER_SOUL
+    root = Path(root).expanduser()
+    with tempfile.TemporaryDirectory() as tmp:
+        if _is_url(source):
+            src = Path(tmp) / "clone"
+            r = subprocess.run(["git", "clone", "--depth", "1", "--quiet", "--", source, str(src)],
+                               capture_output=True, text=True)
+            if r.returncode:
+                raise SystemExit(f"git clone failed: {r.stderr.strip()}")
+        else:
+            src = Path(source).expanduser().resolve()
+        try:
+            manifest = json.loads((src / ALL_MANIFEST).read_text())
+            agents = [a for a in manifest["agents"] if (src / "wikis" / a / MANIFEST).is_file()]
+        except (OSError, ValueError, KeyError, TypeError):
+            raise SystemExit(f"{source} is not a whole-memory backup (no readable {ALL_MANIFEST}); "
+                             "for a one-wiki export use: import <source> --agent <name>") from None
+        clash = [a for a in agents if (root / a).is_symlink() or (root / a).exists() and not _empty_wiki(root, a)
+                 and (not replace or not (root / a / MANIFEST).is_file())]
+        if clash:
+            raise SystemExit(f"these wikis already exist here: {', '.join(clash)}. Nothing was restored. "
+                             "Restore into an empty memory folder (--root), or delete them first"
+                             + ("" if replace else "; --replace updates wikis restored or imported before"))
+        done = [import_wiki(root, a, str(src / "wikis" / a), replace=replace) for a in agents]
+        kept = []
+        for name, template in (("PERSONA.md", PERSONA), ("SOUL.md", USER_SOUL)):
+            b, here = src / "persona" / "user" / name, root / ".persona" / "user" / name
+            if _regular(b):
+                if not here.exists() or here.read_text() == template:
+                    here.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(b, here)
+                elif here.read_text() != b.read_text():
+                    kept.append(str(here))
+        acl = root / ".index" / "acl.json"
+        if _regular(src / "acl.json"):
+            if not acl.exists():
+                acl.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src / "acl.json", acl)
+            elif acl.read_text() != (src / "acl.json").read_text():
+                kept.append(str(acl))
+    return {"agents": agents, "exported": manifest.get("exported"), "pages": sum(d["pages"] for d in done),
+            "facts": sum(d["facts"] for d in done), "warnings": [d["warning"] for d in done if d["warning"]],
+            "kept": kept}
+
+
+def backup(root: Path, agent: str | None = None, repo: str | None = None) -> dict:
+    """agent given: full export of that wiki. Else everything (export_all). Committed and pushed to a private repo."""
+    if agent:
+        return _publish(root, agent, True, repo)
+    root = Path(root).expanduser()
+    folder = repos_dir(root) / "knowledge-backup"
+    r = export_all(root, folder)
+    return {**r, **_push(folder, f"backup of all wikis, {r['exported']}", repo, "knowledge-backup")}
 
 
 def share(root: Path, agent: str, repo: str | None = None, users: list[str] | None = None) -> dict:
