@@ -368,5 +368,10 @@ def test_full_export_keeps_every_other_file(tmp_path):
     assert (back / "wiki" / "chart.png").read_bytes() == b"\x89PNG" and (back / "workflow" / "flow.json").is_file()
     assert (back / "wiki" / "index.md").is_file() and not (back / "index.md").exists()
     assert (tmp_path / "mem2" / "v" / "wiki" / "pic.svg").is_file()
+    (v / "wiki" / "chart.png").unlink()                                  # deleted files leave the next backup
+    export_wiki(root, "a", tmp_path / "out-a", full=True)
+    assert not (tmp_path / "out-a" / "files" / "wiki" / "chart.png").exists()
+    import_wiki(tmp_path / "mem3", "a", str(tmp_path / "out-a"))
+    assert not (tmp_path / "mem3" / "a" / "wiki" / "chart.png").exists()
     share = export_wiki(root, "a", tmp_path / "share")                  # a share stays pages only
     assert not (tmp_path / "share" / "files").exists() and "files" not in share

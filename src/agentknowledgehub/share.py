@@ -31,7 +31,7 @@ from .vault import list_pages, pages_dir, raw_dir, special_file, vault_dir
 
 MANIFEST = "agentknowledgehub-export.json"
 FORMAT = 1
-OWNED = ("wiki", "raw", "CLAUDE.md", "index.md", "log.md", "facts.jsonl", "SOUL.md", MANIFEST)  # what export writes
+OWNED = ("wiki", "raw", "files", "CLAUDE.md", "index.md", "log.md", "facts.jsonl", "SOUL.md", MANIFEST)  # what export writes
 FIRST_EXPORT_OK = {"readme.md", "license"}      # a fresh GitHub repo may hold these; anything else is refused
 FACT_KEYS = ("key", "value", "as_of", "valid_to", "support", "evidence", "created")
 
