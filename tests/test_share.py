@@ -386,3 +386,21 @@ def test_full_export_keeps_every_other_file(tmp_path):
     assert not (tmp_path / "mem5" / "e" / "private.txt").exists()
     share = export_wiki(root, "a", tmp_path / "share")                  # a share stays pages only
     assert not (tmp_path / "share" / "files").exists() and "files" not in share
+
+
+def test_full_export_follows_a_linked_pages_folder_and_pages_win(tmp_path):
+    root = tmp_path / "mem"
+    ensure_root(root, "a")
+    outside = tmp_path / "outside"; outside.mkdir()
+    (outside / "p.md").write_text("# P\n"); (outside / "img.png").write_bytes(b"png")
+    import shutil
+    shutil.rmtree(root / "a" / "wiki"); (root / "a" / "wiki").symlink_to(outside)
+    r = export_wiki(root, "a", tmp_path / "out", full=True)
+    assert r["files"] == 1 and (tmp_path / "out" / "files" / "wiki" / "img.png").is_file()
+    ensure_root(root, "n")
+    (root / "n" / "notes").mkdir(); (root / "n" / "notes" / "p.md").write_text("# REAL PAGE\n")
+    (root / "n" / "wiki" / "p.md").write_text("OTHER FILE\n")
+    (root / "layout.json").write_text(json.dumps({"n": {"pages": "notes"}}))
+    export_wiki(root, "n", tmp_path / "out-n", full=True)
+    import_wiki(tmp_path / "mem2", "n", str(tmp_path / "out-n"))
+    assert (tmp_path / "mem2" / "n" / "wiki" / "p.md").read_text() == "# REAL PAGE\n"

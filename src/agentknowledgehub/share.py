@@ -39,22 +39,26 @@ FACT_KEYS = ("key", "value", "as_of", "valid_to", "support", "evidence", "create
 
 def _copy_other_files(root: Path, agent: str, dst: Path, covered: set, raw: Path) -> int:
     """A backup keeps every other file of the wiki too (images, JSON, drawings, an index.md inside wiki/): under
-    files/, at its path in the wiki/ layout, so import puts it back next to the pages it belongs with."""
+    files/, at its path in the wiki/ layout, so import puts it back next to the pages it belongs with. The pages
+    folder is followed even when it is a link (as list_pages does); other links are skipped."""
     vault, pages = vault_dir(root, agent), pages_dir(root, agent)
+    trees = [(pages, Path("wiki"))] + ([(vault, Path())] if pages != vault else [])
     n = 0
-    for p in sorted(vault.rglob("*")):
-        rel = p.relative_to(vault)
-        if any(x.startswith(".") for x in rel.parts) or any((vault / Path(*rel.parts[:i + 1])).is_symlink()
-                                                             for i in range(len(rel.parts))):
-            continue
-        if not p.is_file() or p.resolve() in covered or (raw.is_dir() and raw.resolve() in p.resolve().parents):
-            continue
-        if rel == Path(MANIFEST):                       # an imported wiki's old manifest; the export writes its own
-            continue
-        to = Path("wiki") / p.relative_to(pages) if pages.resolve() in p.resolve().parents else rel
-        (dst / to).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(p, dst / to)
-        n += 1
+    for base, prefix in trees:
+        for p in sorted(base.rglob("*")):
+            rel = p.relative_to(base)
+            if any(x.startswith(".") for x in rel.parts) or any((base / Path(*rel.parts[:i + 1])).is_symlink()
+                                                                 for i in range(len(rel.parts))):
+                continue
+            if base == vault and pages != vault and rel.parts[:1] == pages.relative_to(vault).parts[:1]:
+                continue                                # the pages folder, done above
+            if not p.is_file() or p.resolve() in covered or (raw.is_dir() and raw.resolve() in p.resolve().parents):
+                continue
+            if base == vault and rel == Path(MANIFEST):  # an imported wiki's old manifest; the export writes its own
+                continue
+            (dst / prefix / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(p, dst / prefix / rel)
+            n += 1
     return n
 
 
@@ -246,10 +250,10 @@ def import_wiki(root: Path, agent: str, source: str, replace: bool = False) -> d
             shutil.rmtree(stage)
         stage.mkdir()
         real = lambda d: d.is_dir() and not d.is_symlink()      # a linked folder in an export is never followed
+        if real(src / "files"):                     # a backup's other files first: a page of the same name wins
+            _copy_tree(src / "files", stage)
         pages = _copy_tree(src / "wiki", stage / "wiki") if real(src / "wiki") else 0
         sources = _copy_tree(src / "raw", stage / "raw") if real(src / "raw") else 0
-        if real(src / "files"):                     # a backup's other files, at their places in the wiki
-            _copy_tree(src / "files", stage)
         for name in ("CLAUDE.md", "index.md", "log.md", "SOUL.md", MANIFEST):
             if _regular(src / name):                # the agent's soul waits under a dot-name: the wiki may have its own SOUL.md
                 shutil.copyfile(src / name, stage / (PERSONA_SOUL if name == "SOUL.md" else name))

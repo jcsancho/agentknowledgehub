@@ -284,7 +284,8 @@ To update, run `share` again; your friend runs the same `import` with `--replace
 - **What a share leaves out:** private pages (`wiki/private/`, `private: true`), superseded rule pages, and
   `index.md` / `log.md` lines that link to them. `raw/` files have no private flag: check them before sharing.
 - **What never leaves the machine:** search indexes, the answer cache, proposals and tokens; a share also leaves
-  out `acl.json` and your profile. Only Markdown pages are copied, not images or other attachments.
+  out `acl.json` and your profile. A share copies only Markdown pages and `raw/`, not images or other
+  attachments; a backup copies every file.
 - **Safe by default:** `import` never overwrites a wiki it did not create. `delete` asks for `--yes`, moves the
   folder to `.trash` (a linked folder only loses its link; its files are untouched) and tells you if `acl.json` or
   `tokens.json` still name the wiki. A backup folder and a share folder are never mixed.
