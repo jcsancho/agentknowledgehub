@@ -36,6 +36,7 @@ import datetime
 import hashlib
 import json
 import math
+from fractions import Fraction
 import os
 import re
 import sqlite3
@@ -71,6 +72,7 @@ TABLE_MAX_ROWS = 500      # rows per table_add call
 TABLE_MAX_COLS = 50
 TABLE_ROW_CHARS = 10000   # one row as JSON
 TABLE_OUT_CHARS = 20000   # rows returned by one table_query
+NUMBER_RE = re.compile(r"[+-]?\d+(\.\d+)?")
 TABLE_OPS = ("=", "!=", "<", "<=", ">", ">=", "contains", "in")
 HEADING = re.compile(r"^(#{1,6})\s", re.M)
 FENCE = re.compile(r"^ {0,3}(```|~~~)", re.M)
@@ -939,20 +941,22 @@ class MemoryService:
     # ---- tables ----
     @staticmethod
     def _num(v):
-        """A number, or a string that reads as one ("2", "1.5"); else None. Bools are not numbers."""
+        """The exact value of a number, or of plain decimal text ("2", "-1.5"); else None. Exact, so long IDs
+        stay distinct; text with commas, '_' or exponents ("1,2", "1_1", "1E3"), "NaN" and bools are words."""
         if isinstance(v, bool) or v is None:
             return None
-        try:
-            n = float(v) if isinstance(v, (int, float)) else float(str(v).strip().replace(",", ""))
-        except (ValueError, OverflowError):
-            return None
-        return n if math.isfinite(n) else None          # "NaN" and "inf" are words (NAN is a gene name)
+        if isinstance(v, int):
+            return Fraction(v)
+        if isinstance(v, float):
+            return Fraction(repr(v)) if math.isfinite(v) else None     # 0.1 equals "0.1"
+        t = str(v).strip()
+        return Fraction(t) if NUMBER_RE.fullmatch(t) else None
 
     @classmethod
     def _row_key(cls, v) -> str:
         """The stored form of a key value, matching how queries compare: 2, 2.0 and "2" are one key."""
         n = cls._num(v)
-        return f"#{n!r}" if n is not None else str(v).strip().casefold()
+        return f"#{n}" if n is not None else str(v).strip().casefold()
 
     def _table_name(self, table: str) -> str:
         t = (table or "").strip()

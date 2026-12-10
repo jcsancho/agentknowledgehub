@@ -134,3 +134,20 @@ def test_review_edge_cases(svc, tmp_path):
     nb = MemoryService(tmp_path / "new", "radar")
     assert nb.table_query("notes")["rows"][0]["note"] == "line one\u2028line two"
     assert nb.table_add("ids", [{"id": "2.0", "x": "d"}])["replaced"] == 1                 # same key form after restore
+
+
+def test_long_ids_and_numberlike_text_stay_distinct(svc):
+    svc.table_add("tweets", [{"id": "1844000000000000001", "t": "first"}, {"id": "1844000000000000002", "t": "second"},
+                             {"id": 9007199254740992, "t": "a"}, {"id": 9007199254740993, "t": "b"}], key="id")
+    assert svc.table_query("tweets")["total"] == 4
+    for x, y in (("1_1", "11"), ("1,2", "12"), ("1E3", "1000")):
+        svc.table_add("codes", [{"c": x}, {"c": y}], key="c") if x == "1_1" else svc.table_add("codes", [{"c": x}, {"c": y}])
+    assert svc.table_query("codes")["total"] == 6
+    svc.table_add("plain", [{"id": 9007199254740992}])
+    assert svc.table_remove("plain", {"id": 9007199254740993})["removed"] == 0
+    svc.table_add("dec", [{"v": 0.1}, {"v": 2}])
+    assert names_v(svc.table_query("dec", {"v": "0.1"})) == [0.1] and names_v(svc.table_query("dec", {"v": {">": 1.5}})) == [2]
+
+
+def names_v(r):
+    return [x["v"] for x in r["rows"]]
