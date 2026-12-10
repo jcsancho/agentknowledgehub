@@ -113,19 +113,68 @@ def test_bad_settings_skip_before_anything_moves(dirs):
     assert (f / "a-wiki").is_dir() and not (f / "a-wiki").is_symlink()
 
 
-def test_disabled_server_and_own_entry_are_left_alone(dirs):
+def test_disabled_server_and_entries_of_others(dirs):
     root, agents = dirs
     f = agent(agents, "a", {"wiki/x.md": "# X\n"})
     (f / ".claude").mkdir(); (f / ".claude" / "settings.local.json").write_text(
         json.dumps({"disabledMcpjsonServers": ["agentknowledgehub"]}))
     g = agent(agents, "b", {"wiki/x.md": "# X\n"})
-    own = {"command": "uv", "args": ["run", "--directory", "/src", "agentknowledgehub", "serve"], "env": {"K": "v"}}
-    (g / ".mcp.json").write_text(json.dumps({"mcpServers": {"agentknowledgehub": own}}))
-    rows = {r["agent"]: r for r in apply(root, plan(root, agents))}
+    other = {"command": "uvx", "args": ["--from", "x", "agentknowledgehub", "serve", "--agent", "someone"]}
+    (g / ".mcp.json").write_text(json.dumps({"mcpServers": {"agentknowledgehub": other}}))
+    h = agent(agents, "c", {"wiki/x.md": "# X\n"})                    # the README's manual snippet, same agent
+    mine = {"command": "uvx", "args": ["--from", "git+https://github.com/jcsancho/agentknowledgehub",
+                                       "agentknowledgehub", "serve", "--agent", "c", "--root", str(root)]}
+    (h / ".mcp.json").write_text(json.dumps({"mcpServers": {"agentknowledgehub": mine}}))
+    rows = plan(root, agents)
+    assert acts(rows)["b"][0] == "skip" and "another agent" in acts(rows)["b"][1]
+    rows = {r["agent"]: r for r in apply(root, rows)}
     assert any("disabled" in n for n in rows["a"]["changes"])
-    assert json.loads((g / ".mcp.json").read_text())["mcpServers"]["agentknowledgehub"] == own
-    assert "kept as it is" in rows["b"]["changes"][0] and len(rows["b"]["changes"]) == 1
-    assert MARK not in (g / "CLAUDE.md").read_text() and not (g / ".claude").exists()
+    assert json.loads((h / ".mcp.json").read_text())["mcpServers"]["agentknowledgehub"] == mine
+    assert MARK in (h / "CLAUDE.md").read_text() and (h / ".claude" / "settings.local.json").is_file()
+    assert (g / "b-wiki").is_dir() and not (g / "b-wiki").is_symlink()
+
+
+def test_rerun_repairs_and_failures_exit_nonzero(dirs, monkeypatch):
+    root, agents = dirs
+    agent(agents, "t", {"p.md": "# P\n"})
+    apply(root, plan(root, agents))
+    (root / "layout.json").write_text("{}")                          # as if the move stopped before this step
+    assert acts(plan(root, agents)) == {"t": ("done", "")}
+    apply(root, plan(root, agents))
+    assert json.loads((root / "layout.json").read_text()) == {"t": {"pages": "."}}
+    (root / "layout.json").write_text("{bad")
+    with pytest.raises(SystemExit, match="layout.json"):
+        plan(root, agents)
+    (root / "layout.json").write_text("{}")
+    agent(agents, "u", {"wiki/x.md": "# X\n"})
+    import agentknowledgehub.install as inst
+    monkeypatch.setattr(inst, "wire", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(SystemExit, match="failed"):
+        main(["install", "--root", str(root), "--agents-dir", str(agents), "--yes"])
+
+
+def test_failed_copy_leaves_source_and_rerun_works(dirs, monkeypatch):
+    import os
+    import shutil
+    import agentknowledgehub.install as inst
+    root, agents = dirs
+    f = agent(agents, "a", {"wiki/x.md": "# X\n"})
+    root.mkdir()
+    real_rename, real_copy = os.rename, shutil.copytree
+    def cross_disk(src, dst):
+        if Path(src) == f / "a-wiki":
+            raise OSError(18, "cross-device link")
+        real_rename(src, dst)
+    def half_copy(src, dst, **kw):
+        Path(dst).mkdir(); raise OSError(28, "no space")
+    monkeypatch.setattr(inst.os, "rename", cross_disk)
+    monkeypatch.setattr(inst.shutil, "copytree", half_copy)
+    assert apply(root, plan(root, agents))[0]["changes"][0].startswith("FAILED")
+    assert (f / "a-wiki" / "wiki" / "x.md").is_file() and not (root / ".install-a").exists()
+    (root / ".install-a").mkdir()                                    # a leftover from an older failed run
+    monkeypatch.setattr(inst.shutil, "copytree", real_copy)
+    assert "server added" in apply(root, plan(root, agents))[0]["changes"][0]
+    assert (f / "a-wiki").is_symlink() and (root / "a" / "wiki" / "x.md").is_file()
 
 
 def test_odd_folders_are_skipped(dirs, tmp_path):

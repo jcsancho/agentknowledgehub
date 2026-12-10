@@ -65,6 +65,9 @@ def plan(root: Path, agents_dir: Path, only: list[str] | None = None, skip: list
     rr = root.resolve()
     if agents_dir.resolve() == rr or rr in agents_dir.resolve().parents:
         raise SystemExit("the agents folder must not be inside the memory folder")
+    lf = root / "layout.json"
+    if lf.is_file() and not isinstance(_read_json(lf), dict):
+        raise SystemExit(f"{lf} is not valid JSON; fix it first")
     taken = {p.name.casefold(): p.name for p in root.iterdir()} if root.is_dir() else {}
     rows = []
     for folder in sorted(p for p in agents_dir.iterdir() if p.is_dir() and not p.name.startswith(".")):
@@ -86,7 +89,7 @@ def plan(root: Path, agents_dir: Path, only: list[str] | None = None, skip: list
             continue
         wiki, why = _wiki_of(folder)
         dest = root / name
-        problem = _wiring_problem(folder, name)
+        problem = _wiring_problem(folder, name, root)
         if problem:
             row["why"] = problem
             continue
@@ -138,7 +141,16 @@ def _links_out(wiki: Path) -> str:
     return ""
 
 
-def _wiring_problem(folder: Path, agent: str) -> str:
+def _serves(old: dict, agent: str, root: Path) -> bool:
+    """An existing .mcp.json entry that already runs this server for this agent on this memory folder."""
+    args = [str(a) for a in old.get("args") or []]
+    def after(flag):
+        return args[args.index(flag) + 1] if flag in args and args.index(flag) + 1 < len(args) else None
+    there = Path(after("--root")).expanduser().resolve() if after("--root") else DEFAULT_ROOT.expanduser().resolve()
+    return "serve" in args and after("--agent") == agent and there == root
+
+
+def _wiring_problem(folder: Path, agent: str, root: Path) -> str:
     """Why the agent can't be wired automatically, checked before anything moves; '' when it can."""
     mcp = _read_json(folder / ".mcp.json")
     if mcp is None:
@@ -146,6 +158,13 @@ def _wiring_problem(folder: Path, agent: str) -> str:
     servers = mcp.get("mcpServers", {})
     if not isinstance(servers, dict) or not all(isinstance(v, dict) for v in servers.values()):
         return ".mcp.json has an unexpected shape"
+    old = servers.get(SERVER)
+    if old is not None and not _serves(old, agent, root):
+        return f".mcp.json already has its own {SERVER} entry for another agent or folder: check it by hand"
+    try:
+        (folder / "CLAUDE.md").read_text()
+    except (OSError, UnicodeDecodeError):
+        return "CLAUDE.md can't be read as text"
     st = _read_json(folder / ".claude" / "settings.local.json")
     if st is None:
         return ".claude/settings.local.json is not valid JSON"
@@ -160,8 +179,13 @@ def _move(src: Path, dest: Path, stage: Path):
     try:
         os.rename(src, dest)
     except OSError:
-        shutil.copytree(src, stage, symlinks=True)
-        os.rename(stage, dest)
+        shutil.rmtree(stage, ignore_errors=True)          # left over from an earlier failed copy
+        try:
+            shutil.copytree(src, stage, symlinks=True)
+            os.rename(stage, dest)
+        except BaseException:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
         shutil.rmtree(src)
 
 
@@ -207,11 +231,7 @@ def wire(root: Path, folder: Path, agent: str, wiki: Path) -> list[str]:
     f = folder / ".mcp.json"
     d = _read_json(f)
     servers = d.setdefault("mcpServers", {})
-    old = servers.get(SERVER)
-    if old is not None and old != entry:
-        return [f".mcp.json already has its own {SERVER} server: kept as it is, nothing else wired; check that "
-                f"it serves agent {agent!r} from {root}"]
-    if old is None:
+    if servers.get(SERVER) is None:                   # plan() skipped entries that serve something else
         servers[SERVER] = entry
         _write_json(f, d)
         notes.append(".mcp.json: server added")
@@ -269,12 +289,14 @@ def _one(root: Path, row: dict) -> list[str]:
             except OSError:
                 _move(dest, wiki, folder / f".install-{name}")      # put it back
                 raise
-            if not (dest / "wiki").is_dir():
-                lf = root / "layout.json"
-                conf = json.loads(lf.read_text()) if lf.is_file() else {}
-                conf[name] = {"pages": "."}
-                _write_json(lf, conf)
-        ensure_root(root, name)                     # a new wiki, or the profile files of a moved one
-        if row["action"] == "create":
+        else:
+            ensure_root(root, name)                 # a new wiki
             wiki.symlink_to(dest, target_is_directory=True)
+    if not (dest / "wiki").is_dir():                # also on a re-run, so a move that failed half-way is repaired
+        lf = root / "layout.json"
+        conf = _read_json(lf) or {}
+        if name not in conf:
+            conf[name] = {"pages": "."}
+            _write_json(lf, conf)
+    ensure_root(root, name)                         # the profile files of a moved wiki
     return wire(root, folder, name, wiki)

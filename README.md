@@ -158,7 +158,8 @@ meanwhile. Options: `--agents-dir DIR`, `--dry-run`, `--yes`, `--only a,b`, `--s
 `--create-missing` to give agents without a wiki a new one. Running it again changes nothing that is done.
 It skips, with the reason, folders it can't handle safely: an `.mcp.json` or settings file it can't read, a
 wiki with relative links to files outside it, or a Codex-only folder (`AGENTS.md`; connect those as shown in
-*Other ways to install*). An `agentknowledgehub` entry you already have in `.mcp.json` is kept as it is.
+*Other ways to install*), or an `agentknowledgehub` entry in `.mcp.json` that serves another agent or
+folder. An entry that already serves the same agent is kept as it is.
 It never runs git: if your agents are in git, each moved wiki shows as deleted plus a link until you
 commit, and `agentknowledgehub backup` is the wikis' copy off the machine.
 

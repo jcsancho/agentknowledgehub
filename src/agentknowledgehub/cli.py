@@ -157,6 +157,10 @@ def _install(a):
             raise SystemExit("nothing changed")
     for r in apply(root, todo):
         print(f"  {r['agent']:<28} " + ("; ".join(r["changes"]) or "nothing to change"))
+    failed = [r["agent"] for r in todo if r["changes"][:1] and r["changes"][0].startswith("FAILED")]
+    if failed:
+        raise SystemExit(f"{len(failed)} of {len(todo)} agents failed ({', '.join(failed)}); fix what the lines above "
+                         "say and run install again: it picks up where it stopped")
     print("done. Restart each agent; `/mcp` should show agentknowledgehub connected. The first start builds the "
           "search index in the background (big wikis take minutes; keyword search works meanwhile).")
     if any(r["action"] == "move" for r in todo):
