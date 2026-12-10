@@ -135,7 +135,7 @@ uv run agentknowledgehub serve --agent me     # stdio server; point your client 
 
 ## Connect a folder of agents at once
 
-If each of your agents has its own folder (for example `~/agents/<name>/`, with a `CLAUDE.md` or `AGENTS.md`
+If each of your Claude Code agents has its own folder (for example `~/agents/<name>/`, with a `CLAUDE.md`
 and a wiki folder named `<name>-wiki`), one command moves every wiki into the memory folder and connects
 every agent:
 
@@ -156,6 +156,9 @@ it:
 Then restart each agent. The first start builds the search index in the background; keyword search works
 meanwhile. Options: `--agents-dir DIR`, `--dry-run`, `--yes`, `--only a,b`, `--skip a,b`, and
 `--create-missing` to give agents without a wiki a new one. Running it again changes nothing that is done.
+It skips, with the reason, folders it can't handle safely: an `.mcp.json` or settings file it can't read, a
+wiki with relative links to files outside it, or a Codex-only folder (`AGENTS.md`; connect those as shown in
+*Other ways to install*). An `agentknowledgehub` entry you already have in `.mcp.json` is kept as it is.
 It never runs git: if your agents are in git, each moved wiki shows as deleted plus a link until you
 commit, and `agentknowledgehub backup` is the wikis' copy off the machine.
 

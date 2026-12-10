@@ -100,15 +100,70 @@ def test_old_link_and_empty_wiki_make_room(dirs):
     assert (g / "fresh-wiki").is_symlink()
 
 
-def test_wiring_leaves_bad_or_disabled_settings_alone(dirs):
+def test_bad_settings_skip_before_anything_moves(dirs):
     root, agents = dirs
     f = agent(agents, "a", {"wiki/x.md": "# X\n"})
     (f / ".mcp.json").write_text("{not json")
+    g = agent(agents, "b", {"wiki/x.md": "# X\n"})
+    (g / ".mcp.json").write_text(json.dumps({"mcpServers": []}))
+    h = agent(agents, "c", {"wiki/x.md": "# X\n"})
+    (h / ".claude").mkdir(); (h / ".claude" / "settings.local.json").write_text(json.dumps({"permissions": []}))
+    a = acts(plan(root, agents))
+    assert a["a"] == ("skip", ".mcp.json is not valid JSON") and "shape" in a["b"][1] and "shape" in a["c"][1]
+    assert (f / "a-wiki").is_dir() and not (f / "a-wiki").is_symlink()
+
+
+def test_disabled_server_and_own_entry_are_left_alone(dirs):
+    root, agents = dirs
+    f = agent(agents, "a", {"wiki/x.md": "# X\n"})
     (f / ".claude").mkdir(); (f / ".claude" / "settings.local.json").write_text(
         json.dumps({"disabledMcpjsonServers": ["agentknowledgehub"]}))
-    notes = apply(root, plan(root, agents))[0]["changes"]
-    assert (f / ".mcp.json").read_text() == "{not json"
-    assert any("not valid JSON" in n for n in notes) and any("disabled" in n for n in notes)
+    g = agent(agents, "b", {"wiki/x.md": "# X\n"})
+    own = {"command": "uv", "args": ["run", "--directory", "/src", "agentknowledgehub", "serve"], "env": {"K": "v"}}
+    (g / ".mcp.json").write_text(json.dumps({"mcpServers": {"agentknowledgehub": own}}))
+    rows = {r["agent"]: r for r in apply(root, plan(root, agents))}
+    assert any("disabled" in n for n in rows["a"]["changes"])
+    assert json.loads((g / ".mcp.json").read_text())["mcpServers"]["agentknowledgehub"] == own
+    assert "kept as it is" in rows["b"]["changes"][0] and len(rows["b"]["changes"]) == 1
+    assert MARK not in (g / "CLAUDE.md").read_text() and not (g / ".claude").exists()
+
+
+def test_odd_folders_are_skipped(dirs, tmp_path):
+    root, agents = dirs
+    agent(agents, "foo.json", {"wiki/x.md": "# X\n"})
+    cx = agents / "codex"; cx.mkdir(parents=True); (cx / "AGENTS.md").write_text("# codex\n")
+    (cx / "codex-wiki" / "wiki").mkdir(parents=True)
+    d = agent(agents, "dangling")
+    (d / "dangling-wiki").symlink_to(tmp_path / "nowhere")
+    r = agent(agents, "rel", {"wiki/x.md": "# X\n"})
+    (tmp_path / "src.md").write_text("# Src\n")
+    (r / "rel-wiki" / "wiki" / "n.md").symlink_to(Path("../../../../src.md"))
+    ok = agent(agents, "zed", {"wiki/x.md": "# X\n", "wiki/inner.md": "# I\n"})
+    (ok / "zed-wiki" / "wiki" / "same.md").symlink_to(Path("inner.md"))      # a link inside the wiki is fine
+    a = acts(plan(root, agents, create_missing=True))
+    assert a["foo.json"][0] == "skip" and a["codex"][1].startswith("Codex") and "not a folder" in a["dangling"][1]
+    assert a["rel"][1].startswith("wiki/n.md") and a["zed"] == ("move", "")
+
+
+def test_relative_root_gives_working_links(dirs, monkeypatch):
+    root, agents = dirs
+    f = agent(agents, "a", {"wiki/x.md": "# X\n"})
+    monkeypatch.chdir(root.parent)
+    apply(Path("mem"), plan(Path("mem"), agents))
+    assert (f / "a-wiki" / "wiki" / "x.md").is_file()
+    assert str(root.resolve()) in (f / "CLAUDE.md").read_text()
+
+
+def test_one_failure_does_not_stop_the_rest(dirs, monkeypatch):
+    root, agents = dirs
+    agent(agents, "a", {"wiki/x.md": "# X\n"})
+    agent(agents, "b", {"wiki/x.md": "# X\n"})
+    import agentknowledgehub.install as inst
+    real = inst.wire
+    monkeypatch.setattr(inst, "wire", lambda r, f, n, w: (_ for _ in ()).throw(OSError("disk full")) if n == "a"
+                        else real(r, f, n, w))
+    rows = {r["agent"]: r for r in apply(root, plan(root, agents))}
+    assert rows["a"]["changes"][0].startswith("FAILED") and "server added" in rows["b"]["changes"][0]
 
 
 def test_cli_dry_run_and_confirmation(dirs, capsys, monkeypatch):

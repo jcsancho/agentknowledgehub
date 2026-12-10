@@ -1,6 +1,7 @@
 """install: move the wikis of existing agents into the memory folder and wire each agent to the server.
 
-An agents folder holds one folder per agent (a CLAUDE.md or AGENTS.md inside), e.g. ~/agents/x-content.
+An agents folder holds one folder per Claude Code agent (a CLAUDE.md inside), e.g. ~/agents/x-content.
+Folders with only an AGENTS.md (Codex) are listed as skipped: Codex reads neither .mcp.json nor .claude/.
 For each agent with a wiki folder named <agent>-wiki (or exactly one *-wiki folder):
 
   1. move the wiki to <root>/<agent> and leave a link at the old path, so every script, note or path in the
@@ -58,7 +59,7 @@ def _wiki_of(folder: Path) -> tuple[Path | None, str]:
 def plan(root: Path, agents_dir: Path, only: list[str] | None = None, skip: list[str] | None = None,
          create_missing: bool = False) -> list[dict]:
     """One row per agent folder: action move | create | done | skip, with the reason for a skip. Read-only."""
-    root, agents_dir = Path(root).expanduser(), Path(agents_dir).expanduser()
+    root, agents_dir = Path(root).expanduser().resolve(), Path(agents_dir).expanduser().resolve()
     if not agents_dir.is_dir():
         raise SystemExit(f"not a folder: {agents_dir}")
     rr = root.resolve()
@@ -70,11 +71,14 @@ def plan(root: Path, agents_dir: Path, only: list[str] | None = None, skip: list
         name = folder.name
         if only and name not in only or skip and name in skip:
             continue
-        if not ((folder / "CLAUDE.md").is_file() or (folder / "AGENTS.md").is_file()):
+        if not (folder / "CLAUDE.md").is_file():
+            if (folder / "AGENTS.md").is_file():
+                rows.append({"agent": name, "folder": str(folder), "wiki": None, "action": "skip",
+                             "why": "Codex agent (AGENTS.md only): connect it by hand, see the README"})
             continue                                      # not an agent folder
         row = {"agent": name, "folder": str(folder), "wiki": None, "action": "skip", "why": ""}
         rows.append(row)
-        if not AGENT_RE.fullmatch(name):
+        if not AGENT_RE.fullmatch(name) or name.lower().endswith(".json"):
             row["why"] = "folder name is not a valid agent name"
             continue
         if taken.get(name.casefold(), name) != name:
@@ -82,8 +86,16 @@ def plan(root: Path, agents_dir: Path, only: list[str] | None = None, skip: list
             continue
         wiki, why = _wiki_of(folder)
         dest = root / name
+        problem = _wiring_problem(folder, name)
+        if problem:
+            row["why"] = problem
+            continue
         if wiki is None:
             if why == "no wiki" and create_missing:
+                spot = folder / f"{name}-wiki"
+                if spot.exists() or spot.is_symlink():
+                    row["why"] = f"{spot.name} exists but is not a folder"
+                    continue
                 if (dest.exists() or dest.is_symlink()) and not _empty_wiki(root, name):
                     row["why"] = f"no wiki here, and {dest} already exists"
                     continue
@@ -105,8 +117,42 @@ def plan(root: Path, agents_dir: Path, only: list[str] | None = None, skip: list
         elif dest.exists() and not _empty_wiki(root, name):
             row["why"] = f"a wiki named {name!r} is already in the memory folder"
             continue
+        out = _links_out(wiki)
+        if out:
+            row["why"] = f"{out} is a relative link to outside the wiki and would break: move it by hand"
+            continue
         row["action"] = "move"
     return rows
+
+
+def _links_out(wiki: Path) -> str:
+    """The first relative symlink inside the wiki whose target lies outside it (a move would break it)."""
+    top = wiki.resolve()
+    for d, dirs, files in os.walk(wiki):
+        for n in dirs + files:
+            p = Path(d) / n
+            if p.is_symlink() and not os.path.isabs(os.readlink(p)):
+                t = (p.parent / os.readlink(p)).resolve()
+                if t != top and top not in t.parents:
+                    return str(p.relative_to(wiki))
+    return ""
+
+
+def _wiring_problem(folder: Path, agent: str) -> str:
+    """Why the agent can't be wired automatically, checked before anything moves; '' when it can."""
+    mcp = _read_json(folder / ".mcp.json")
+    if mcp is None:
+        return ".mcp.json is not valid JSON"
+    servers = mcp.get("mcpServers", {})
+    if not isinstance(servers, dict) or not all(isinstance(v, dict) for v in servers.values()):
+        return ".mcp.json has an unexpected shape"
+    st = _read_json(folder / ".claude" / "settings.local.json")
+    if st is None:
+        return ".claude/settings.local.json is not valid JSON"
+    if not isinstance(st.get("permissions", {}), dict) or not isinstance(st.get("permissions", {}).get("allow", []), list) \
+            or not all(isinstance(st.get(k, []), list) for k in ("enabledMcpjsonServers", "disabledMcpjsonServers")):
+        return ".claude/settings.local.json has an unexpected shape"
+    return ""
 
 
 def _move(src: Path, dest: Path, stage: Path):
@@ -160,41 +206,34 @@ def wire(root: Path, folder: Path, agent: str, wiki: Path) -> list[str]:
     entry = _server_entry(root, agent)
     f = folder / ".mcp.json"
     d = _read_json(f)
-    if d is None:
-        notes.append(".mcp.json is not valid JSON: left alone, add the server by hand")
-    else:
-        servers = d.setdefault("mcpServers", {})
-        old = servers.get(SERVER)
-        if old == entry:
-            pass
-        elif old is not None and agent not in (old.get("args") or []):
-            notes.append(f".mcp.json already has an {SERVER} server for another agent: left alone")
-        else:
-            servers[SERVER] = entry
-            _write_json(f, d)
-            notes.append(".mcp.json: server added")
+    servers = d.setdefault("mcpServers", {})
+    old = servers.get(SERVER)
+    if old is not None and old != entry:
+        return [f".mcp.json already has its own {SERVER} server: kept as it is, nothing else wired; check that "
+                f"it serves agent {agent!r} from {root}"]
+    if old is None:
+        servers[SERVER] = entry
+        _write_json(f, d)
+        notes.append(".mcp.json: server added")
     f = folder / ".claude" / "settings.local.json"
     d = _read_json(f)
-    if d is None:
-        notes.append(".claude/settings.local.json is not valid JSON: left alone")
+    on = d.get("enabledMcpjsonServers") or []
+    off = d.get("disabledMcpjsonServers") or []
+    if SERVER in off:
+        notes.append(f"settings: {SERVER} is disabled there; left alone")
     else:
-        on = d.get("enabledMcpjsonServers") or []
-        off = d.get("disabledMcpjsonServers") or []
-        if SERVER in off:
-            notes.append(f"settings: {SERVER} is disabled there; left alone")
-        else:
-            changed = False
-            if SERVER not in on and not d.get("enableAllProjectMcpServers"):
-                d["enabledMcpjsonServers"] = on + [SERVER]
-                changed = True
-            allow = d.setdefault("permissions", {}).setdefault("allow", [])
-            if TOOLS not in allow:
-                allow.append(TOOLS)
-                changed = True
-            if changed:
-                _write_json(f, d)
-                notes.append("settings: server approved, its tools allowed")
-    claude = folder / "CLAUDE.md" if (folder / "CLAUDE.md").is_file() else folder / "AGENTS.md"
+        changed = False
+        if SERVER not in on and not d.get("enableAllProjectMcpServers"):
+            d["enabledMcpjsonServers"] = on + [SERVER]
+            changed = True
+        allow = d.setdefault("permissions", {}).setdefault("allow", [])
+        if TOOLS not in allow:
+            allow.append(TOOLS)
+            changed = True
+        if changed:
+            _write_json(f, d)
+            notes.append("settings: server approved, its tools allowed")
+    claude = folder / "CLAUDE.md"
     text = claude.read_text()
     if MARK not in text:
         rel = os.path.relpath(wiki, folder) + "/"
@@ -206,29 +245,36 @@ def wire(root: Path, folder: Path, agent: str, wiki: Path) -> list[str]:
 
 def apply(root: Path, rows: list[dict]) -> list[dict]:
     """Carry out a plan from plan(). Every row that is not a skip ends up moved (or created) and wired."""
-    root = Path(root).expanduser()
+    root = Path(root).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     for row in rows:
         if row["action"] == "skip":
             continue
-        name, folder, wiki = row["agent"], Path(row["folder"]), Path(row["wiki"])
-        dest = root / name
-        if row["action"] in ("move", "create"):
-            _make_room(root, name)
-            if row["action"] == "move":
-                _move(wiki, dest, root / f".install-{name}")
-                try:
-                    wiki.symlink_to(dest, target_is_directory=True)
-                except OSError:
-                    _move(dest, wiki, folder / f".install-{name}")      # put it back
-                    raise
-                if not (dest / "wiki").is_dir():
-                    lf = root / "layout.json"
-                    conf = json.loads(lf.read_text()) if lf.is_file() else {}
-                    conf[name] = {"pages": "."}
-                    _write_json(lf, conf)
-            ensure_root(root, name)                     # a new wiki, or the profile files of a moved one
-            if row["action"] == "create":
-                wiki.symlink_to(dest, target_is_directory=True)
-        row["changes"] = wire(root, folder, name, wiki)
+        try:
+            row["changes"] = _one(root, row)
+        except Exception as e:                          # report it and go on with the other agents
+            row["changes"] = [f"FAILED: {type(e).__name__}: {e}"]
     return rows
+
+
+def _one(root: Path, row: dict) -> list[str]:
+    name, folder, wiki = row["agent"], Path(row["folder"]), Path(row["wiki"])
+    dest = root / name
+    if row["action"] in ("move", "create"):
+        _make_room(root, name)
+        if row["action"] == "move":
+            _move(wiki, dest, root / f".install-{name}")
+            try:
+                wiki.symlink_to(dest, target_is_directory=True)
+            except OSError:
+                _move(dest, wiki, folder / f".install-{name}")      # put it back
+                raise
+            if not (dest / "wiki").is_dir():
+                lf = root / "layout.json"
+                conf = json.loads(lf.read_text()) if lf.is_file() else {}
+                conf[name] = {"pages": "."}
+                _write_json(lf, conf)
+        ensure_root(root, name)                     # a new wiki, or the profile files of a moved one
+        if row["action"] == "create":
+            wiki.symlink_to(dest, target_is_directory=True)
+    return wire(root, folder, name, wiki)
