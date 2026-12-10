@@ -68,6 +68,10 @@ def plan(root: Path, agents_dir: Path, only: list[str] | None = None, skip: list
     lf = root / "layout.json"
     if lf.is_file() and not isinstance(_read_json(lf), dict):
         raise SystemExit(f"{lf} is not valid JSON; fix it first")
+    names = {p.name for p in agents_dir.iterdir() if p.is_dir()}
+    unknown = sorted(set(only or []) - names | set(skip or []) - names)
+    if unknown:
+        raise SystemExit(f"no such agent folder in {agents_dir}: {', '.join(unknown)}")
     taken = {p.name.casefold(): p.name for p in root.iterdir()} if root.is_dir() else {}
     rows = []
     for folder in sorted(p for p in agents_dir.iterdir() if p.is_dir() and not p.name.startswith(".")):

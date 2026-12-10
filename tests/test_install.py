@@ -257,3 +257,12 @@ def test_copied_wiki_whose_source_cannot_be_removed(dirs, monkeypatch):
     changes = apply(root, plan(root, agents))[0]["changes"]
     assert "server added" in changes[0] and (f / "a-wiki").is_symlink()
     assert (root / "a" / "wiki" / "x.md").is_file() and any(p.name.startswith(".a-wiki-leftover") for p in f.iterdir())
+
+
+def test_unknown_names_in_only_or_skip_are_refused(dirs):
+    root, agents = dirs
+    agent(agents, "alpha", {"wiki/x.md": "# X\n"})
+    with pytest.raises(SystemExit, match="alpah"):
+        plan(root, agents, skip=["alpah"])
+    with pytest.raises(SystemExit, match="nobody"):
+        plan(root, agents, only=["nobody"])

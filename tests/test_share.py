@@ -347,3 +347,26 @@ def test_restore_everything_refuses_clashes_before_touching_anything(home, tmp_p
     assert (other / "me" / "wiki" / "mine.md").is_file()
     with pytest.raises(SystemExit, match="not a whole-memory backup"):
         share_mod.import_all(other, str(tmp_path / "share"))
+
+
+def test_full_export_keeps_every_other_file(tmp_path):
+    root = tmp_path / "mem"
+    ensure_root(root, "a")
+    v = root / "a"
+    (v / "index.md").unlink(); (v / "log.md").unlink()
+    (v / "wiki" / "index.md").write_text("# Index\n")                  # index kept inside wiki/
+    (v / "wiki" / "p.md").write_text("# P\n")
+    (v / "wiki" / "chart.png").write_bytes(b"\x89PNG")
+    (v / "workflow").mkdir(); (v / "workflow" / "flow.json").write_text("{}")
+    vault = tmp_path / "vault"; vault.mkdir()                           # a vault with no wiki/ folder
+    (vault / "note.md").write_text("# Note\n"); (vault / "pic.svg").write_text("<svg/>")
+    link_vault(root, "v", vault)
+    for ag in ("a", "v"):
+        export_wiki(root, ag, tmp_path / f"out-{ag}", full=True)
+        import_wiki(tmp_path / "mem2", ag, str(tmp_path / f"out-{ag}"))
+    back = tmp_path / "mem2" / "a"
+    assert (back / "wiki" / "chart.png").read_bytes() == b"\x89PNG" and (back / "workflow" / "flow.json").is_file()
+    assert (back / "wiki" / "index.md").is_file() and not (back / "index.md").exists()
+    assert (tmp_path / "mem2" / "v" / "wiki" / "pic.svg").is_file()
+    share = export_wiki(root, "a", tmp_path / "share")                  # a share stays pages only
+    assert not (tmp_path / "share" / "files").exists() and "files" not in share

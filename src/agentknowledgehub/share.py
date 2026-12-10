@@ -27,13 +27,32 @@ import tempfile
 from pathlib import Path
 
 from .init import _check_name, ensure_root
-from .vault import list_pages, raw_dir, special_file, vault_dir
+from .vault import list_pages, pages_dir, raw_dir, special_file, vault_dir
 
 MANIFEST = "agentknowledgehub-export.json"
 FORMAT = 1
 OWNED = ("wiki", "raw", "CLAUDE.md", "index.md", "log.md", "facts.jsonl", "SOUL.md", MANIFEST)  # what export writes
 FIRST_EXPORT_OK = {"readme.md", "license"}      # a fresh GitHub repo may hold these; anything else is refused
 FACT_KEYS = ("key", "value", "as_of", "valid_to", "support", "evidence", "created")
+
+
+def _copy_other_files(root: Path, agent: str, dst: Path, covered: set, raw: Path) -> int:
+    """A backup keeps every other file of the wiki too (images, JSON, drawings, an index.md inside wiki/): under
+    files/, at its path in the wiki/ layout, so import puts it back next to the pages it belongs with."""
+    vault, pages = vault_dir(root, agent), pages_dir(root, agent)
+    n = 0
+    for p in sorted(vault.rglob("*")):
+        rel = p.relative_to(vault)
+        if any(x.startswith(".") for x in rel.parts) or any((vault / Path(*rel.parts[:i + 1])).is_symlink()
+                                                             for i in range(len(rel.parts))):
+            continue
+        if not p.is_file() or p.resolve() in covered or (raw.is_dir() and raw.resolve() in p.resolve().parents):
+            continue
+        to = Path("wiki") / p.relative_to(pages) if pages.resolve() in p.resolve().parents else rel
+        (dst / to).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(p, dst / to)
+        n += 1
+    return n
 
 
 def _copy_tree(src: Path, dst: Path) -> int:
@@ -103,8 +122,9 @@ def export_wiki(root: Path, agent: str, out: Path, full: bool = False) -> dict:
     svc = MemoryService(root, agent)
     _clear_out(out, full)
 
-    pages, left_out = 0, []
+    pages, left_out, covered = 0, [], set()
     for rel, p in list_pages(root, agent):
+        covered.add(p.resolve())
         text = p.read_text(errors="replace")
         superseded = rel.startswith("wiki/rules/rule-") and front_matter(text).get("valid_to")
         if not full and (svc._private(agent, rel, text) or superseded):
@@ -115,17 +135,23 @@ def export_wiki(root: Path, agent: str, out: Path, full: bool = False) -> dict:
         dst.write_text(text)
         pages += 1
 
+    vault = vault_dir(root, agent)
     for name in ("index.md", "log.md"):
         src = special_file(root, agent, name)
+        if full and src.parent.resolve() != vault.resolve():
+            continue                                    # kept where it is, with the other files (below)
         if _regular(src):
+            covered.add(src.resolve())
             lines = src.read_text(errors="replace").splitlines(keepends=True)
             (out / name).write_text("".join(l for l in lines if not (left_out and _mentions(l, left_out))))
     rules = vault_dir(root, agent) / "CLAUDE.md"
     if _regular(rules):
         shutil.copyfile(rules, out / "CLAUDE.md")
+        covered.add(rules.resolve())
     raw = raw_dir(root, agent)
     sources = _copy_tree(raw, out / "raw") if raw.is_dir() and not raw.is_symlink() else 0
 
+    files = _copy_other_files(root, agent, out / "files", covered, raw) if full else 0
     soul = root / ".persona" / "agents" / agent / "SOUL.md"
     if full and _regular(soul):
         shutil.copyfile(soul, out / "SOUL.md")
@@ -143,7 +169,7 @@ def export_wiki(root: Path, agent: str, out: Path, full: bool = False) -> dict:
         facts = len(rows)
 
     manifest = {"format": FORMAT, "agent": agent, "exported": datetime.date.today().isoformat(), "pages": pages,
-                "sources": sources, "facts": facts, "private_included": full}
+                "sources": sources, "facts": facts, "private_included": full, **({"files": files} if full else {})}
     (out / MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n")
     return {**manifest, "out": str(out), "left_out": len(left_out)}
 
@@ -218,6 +244,8 @@ def import_wiki(root: Path, agent: str, source: str, replace: bool = False) -> d
         stage.mkdir()
         pages = _copy_tree(src / "wiki", stage / "wiki") if (src / "wiki").is_dir() else 0
         sources = _copy_tree(src / "raw", stage / "raw") if (src / "raw").is_dir() else 0
+        if (src / "files").is_dir():                # a backup's other files, at their places in the wiki
+            _copy_tree(src / "files", stage)
         for name in ("CLAUDE.md", "index.md", "log.md", "SOUL.md", MANIFEST):
             if _regular(src / name):
                 shutil.copyfile(src / name, stage / name)
