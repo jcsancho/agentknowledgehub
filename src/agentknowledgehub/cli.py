@@ -162,7 +162,8 @@ def _install(a):
         raise SystemExit(f"{len(failed)} of {len(todo)} agents failed ({', '.join(failed)}); fix what the lines above "
                          "say and run install again: it picks up where it stopped")
     print("done. Restart each agent; `/mcp` should show agentknowledgehub connected. The first start builds the "
-          "search index in the background (big wikis take minutes; keyword search works meanwhile).")
+          "search index in the background (big wikis take minutes; keyword search works meanwhile). If it says "
+          "'Pending approval', Claude Code doesn't trust that folder yet: start `claude` there once and accept.")
     if any(r["action"] == "move" for r in todo):
         print("the moved wikis now show as deleted plus a link in each agent's git repo; commit that if you keep the "
               "agents in git. Their off-machine copy is now `agentknowledgehub backup`.")

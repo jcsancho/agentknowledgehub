@@ -125,6 +125,7 @@ uv run agentknowledgehub serve --agent me     # stdio server; point your client 
 |---|---|
 | `/mcp` shows *failed* on the first start | the packages and model are still downloading; wait a minute and reconnect |
 | `uv: command not found` | install uv (step 1) and restart the terminal / app |
+| `/mcp` or `claude mcp list` says *Pending approval* after `install` | Claude Code doesn't trust that folder yet, so it ignores `.claude/settings.local.json`: start `claude` there once and accept the trust prompt. Agents started with `--dangerously-skip-permissions` get the tools anyway |
 | the agent never uses its memory | ask it to "check your memory", or make sure the `agent-knowledge` skill is enabled (`/plugin`) |
 | `source_add` refuses a file | it only reads `~/Downloads`, `~/Desktop`, `~/Documents` and the temp folder; add others with `AGENTKNOWLEDGE_SOURCE_DIRS` |
 
