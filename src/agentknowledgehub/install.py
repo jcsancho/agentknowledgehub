@@ -186,7 +186,10 @@ def _move(src: Path, dest: Path, stage: Path):
         except BaseException:
             shutil.rmtree(stage, ignore_errors=True)
             raise
-        shutil.rmtree(src)
+        try:
+            shutil.rmtree(src)
+        except OSError:                                 # the copy is complete: set what is left aside, keep going
+            os.rename(src, src.with_name(f".{src.name}-leftover-{time.strftime('%Y%m%d-%H%M%S')}"))
 
 
 def _make_room(root: Path, name: str):
@@ -200,10 +203,9 @@ def _make_room(root: Path, name: str):
 
 
 def _server_entry(root: Path, agent: str) -> dict:
-    args = ["--quiet", "--from", SOURCE, SERVER, "serve", "--agent", agent]
-    if root.resolve() != DEFAULT_ROOT.expanduser().resolve():
-        args += ["--root", str(root.resolve())]
-    return {"command": "uvx", "args": args}
+    # always name the folder: an agent started without AGENTKNOWLEDGE_ROOT must still find its wiki
+    return {"command": "uvx", "args": ["--quiet", "--from", SOURCE, SERVER, "serve", "--agent", agent,
+                                       "--root", str(root.resolve())]}
 
 
 def _read_json(f: Path) -> dict | None:
@@ -220,6 +222,8 @@ def _write_json(f: Path, d: dict):
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_name(f".{f.name}.tmp")
     tmp.write_text(json.dumps(d, indent=2) + "\n")
+    if f.exists():
+        os.chmod(tmp, f.stat().st_mode & 0o7777)          # keep a 0600 file (it may hold tokens) private
     os.replace(tmp, f)
 
 

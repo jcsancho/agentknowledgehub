@@ -228,3 +228,32 @@ def test_cli_dry_run_and_confirmation(dirs, capsys, monkeypatch):
     assert not (agents / "alpha" / "alpha-wiki").is_symlink()
     main(["install", "--root", str(root), "--agents-dir", str(agents), "--yes"])
     assert (agents / "alpha" / "alpha-wiki").is_symlink() and "Restart each agent" in capsys.readouterr().out
+
+
+def test_entry_names_the_folder_and_files_keep_their_mode(dirs):
+    import os
+    root, agents = dirs
+    f = agent(agents, "a", {"wiki/x.md": "# X\n"})
+    (f / ".mcp.json").write_text(json.dumps({"mcpServers": {"o": {"command": "x", "env": {"TOKEN": "t"}}}}))
+    os.chmod(f / ".mcp.json", 0o600)
+    apply(root, plan(root, agents))
+    assert (f / ".mcp.json").stat().st_mode & 0o777 == 0o600
+    args = json.loads((f / ".mcp.json").read_text())["mcpServers"]["agentknowledgehub"]["args"]
+    assert args[-2:] == ["--root", str(root.resolve())]
+
+
+def test_copied_wiki_whose_source_cannot_be_removed(dirs, monkeypatch):
+    import os
+    import shutil
+    import agentknowledgehub.install as inst
+    root, agents = dirs
+    f = agent(agents, "a", {"wiki/x.md": "# X\n"})
+    root.mkdir()
+    real_rename, real_rmtree = os.rename, shutil.rmtree
+    monkeypatch.setattr(inst.os, "rename", lambda s, d: (_ for _ in ()).throw(OSError(18, "xdev"))
+                        if Path(s) == f / "a-wiki" and Path(d).parent != f else real_rename(s, d))
+    monkeypatch.setattr(inst.shutil, "rmtree", lambda p, **kw: (_ for _ in ()).throw(PermissionError("ro"))
+                        if Path(p) == f / "a-wiki" else real_rmtree(p, **kw))
+    changes = apply(root, plan(root, agents))[0]["changes"]
+    assert "server added" in changes[0] and (f / "a-wiki").is_symlink()
+    assert (root / "a" / "wiki" / "x.md").is_file() and any(p.name.startswith(".a-wiki-leftover") for p in f.iterdir())
