@@ -261,7 +261,7 @@ They keep a local copy in `~/agentknowledgehub-repos/` and push it.
 
 **Back up in case your machine fails.** All agents share one memory folder, so `backup` saves all of it to one
 private repo, `knowledge-backup` (created the first time; it refuses a repo that is not private): every wiki with
-its private pages, superseded rules, dated facts and `SOUL.md`, every other file in it (images, JSON, drawings),
+its private pages, superseded rules, dated facts, tables and `SOUL.md`, every other file in it (images, JSON, drawings),
 your `.persona/user/` profile and `acl.json`.
 Linked folders are copied too. Run it again whenever you like; it commits only what changed, and wikis you
 deleted leave the backup. On a new machine:
