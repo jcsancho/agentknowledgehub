@@ -436,3 +436,17 @@ def test_search_flags_a_question_only_when_it_comes_back(server):
     MemoryService(server["root"], "gamma").cache_save(q, "Wren", ["wiki/g.md"])
     hit = run(as_agent(server, "gamma", ask))
     assert hit["cache_only"] is True and hit["asked_before"] is True        # a cache hit still carries the flag
+
+
+def test_table_tools_over_mcp(server):
+    async def go(s):
+        added = await c.call(s, "table_add", table="proteins", key="name",
+                             rows=[{"name": "KRAS", "phase": 2}, {"name": "TP53", "phase": 3}])
+        q = await c.call(s, "table_query", table="proteins", where={"phase": {">=": 3}})
+        lst = await c.call(s, "table_list")
+        return added, q, lst
+    added, q, lst = run(as_agent(server, "alpha", go))
+    assert added["rows"] == 2 and [r["name"] for r in q["rows"]] == ["TP53"]
+    assert lst["tables"][0]["table"] == "proteins"
+    with pytest.raises(RuntimeError):                                       # tables are per agent
+        run(as_agent(server, "beta", lambda s: c.call(s, "table_query", table="proteins")))

@@ -26,6 +26,8 @@ once where they are (`<memory folder>/.persona/`) so they can fill them in.
 - A new note or summary: `memory_write` a page under `wiki/` with a `# Title` and a `## Sources` section,
   then `index_update` (with `section`) and `log_append`.
 - A change to an existing page: `page_patch` (one exact passage).
+- Many items with the same fields that you will filter or count (a catalogue): `table_add` rows to a table
+  (set `key`, e.g. "name", on first use so a repeat row updates), then `table_query` with `where` and `sort`.
 - A dated fact someone will ask for again: `fact_record` (key, value, source, as_of YYYY-MM-DD, quote).
   A later `as_of` supersedes the old value; history is kept.
 - A standing instruction from the user ("always…", "never…"): `rule_add` with where it came from.

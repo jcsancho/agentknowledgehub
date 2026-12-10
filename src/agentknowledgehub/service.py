@@ -19,6 +19,9 @@ FleetMemory (fleet.py) is the retrieval and write core. This layer adds:
     Only questions that come back are worth saving: an own-scope search logs the question's embedding (never
     its text) and returns asked_before=true when the same agent asked something this close within ASKED_DAYS,
     at least ASKED_GAP_MIN minutes earlier (searching again inside one task is not a question coming back).
+  - tables: rows of a catalogue (e.g. proteins: name, target, phase) an agent adds, filters and sorts; per agent,
+    never searched by meaning, carried in a full export. An optional key column, fixed when the table is made,
+    turns a repeat row into an update.
   - profile: persona_get serves <root>/.persona/user/PERSONA.md and SOUL.md (the same for every agent),
     soul_get the caller's own <root>/.persona/agents/<agent>/SOUL.md. The user edits these files by hand;
     files over the line or byte cap are refused, not truncated.
@@ -61,6 +64,13 @@ ASKED_SIM = 0.85         # a question this close to an earlier one counts as ask
 ASKED_DAYS = 30          # how long the question log remembers; it holds no answers, so nothing in it goes stale
 ASKED_MAX = 2000         # rows kept per agent, newest first
 ASKED_GAP_MIN = 30       # an earlier ask counts only if it is at least this old: repeats inside one task don't
+TABLE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+COLUMN_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_ .-]{0,63}")
+TABLE_MAX_ROWS = 500      # rows per table_add call
+TABLE_MAX_COLS = 50
+TABLE_ROW_CHARS = 10000   # one row as JSON
+TABLE_OUT_CHARS = 20000   # rows returned by one table_query
+TABLE_OPS = ("=", "!=", "<", "<=", ">", ">=", "contains", "in")
 HEADING = re.compile(r"^(#{1,6})\s", re.M)
 FENCE = re.compile(r"^ {0,3}(```|~~~)", re.M)
 PERSONA_MAX_LINES = 40         # per served file; the builder enforces the same cap
@@ -127,6 +137,9 @@ class MemoryService:
         con.execute("create table if not exists search_cache(id integer primary key, ns text, question text, "
                     "answer text, sources text, created real, expires real, hits integer default 0, vec blob)")
         con.execute("create table if not exists asked(id integer primary key, ns text, at real, vec blob)")
+        con.execute("create table if not exists rtable(ns text, tbl text, key text, created real, primary key(ns, tbl))")
+        con.execute("create table if not exists record(id integer primary key, ns text, tbl text, k text, data text, "
+                    "updated real)")
         return con
 
     def _private(self, ns: str, rel: str, text: str | None) -> bool:
@@ -921,6 +934,205 @@ class MemoryService:
             con.commit(); con.close()
         return {"candidates": out, "miss": not out, "dropped_expired": expired, "dropped_stale": stale,
                 "outdated": outdated}
+
+    # ---- tables ----
+    @staticmethod
+    def _num(v):
+        """A number, or a string that reads as one ("2", "1.5"); else None. Bools are not numbers."""
+        if isinstance(v, bool) or v is None:
+            return None
+        if isinstance(v, (int, float)):
+            return float(v)
+        try:
+            return float(str(v).strip().replace(",", ""))
+        except ValueError:
+            return None
+
+    def _table_name(self, table: str) -> str:
+        t = (table or "").strip()
+        if not TABLE_RE.fullmatch(t):
+            raise ValueError("a table name is lowercase letters, digits, '_' or '-' (up to 64), e.g. proteins")
+        return t
+
+    def table_add(self, table: str, rows: list[dict], key: str | None = None) -> dict:
+        """Add rows (JSON objects of text, numbers, true/false or null) to one of your tables, made on first use.
+        key names the column that identifies a row: a row whose key is already there replaces it."""
+        t = self._table_name(table)
+        if not isinstance(rows, list) or not rows or len(rows) > TABLE_MAX_ROWS:
+            raise ValueError(f"give 1 to {TABLE_MAX_ROWS} rows")
+        clean = []
+        for r in rows:
+            if not isinstance(r, dict) or not r or len(r) > TABLE_MAX_COLS:
+                raise ValueError(f"each row is an object with 1 to {TABLE_MAX_COLS} columns")
+            for c, v in r.items():
+                if not isinstance(c, str) or not COLUMN_RE.fullmatch(c):
+                    raise ValueError(f"bad column name {c!r}: letters, digits, space, '_', '.', '-' (up to 64)")
+                if not (v is None or isinstance(v, (str, int, float, bool))):
+                    raise ValueError(f"column {c!r}: values are text, numbers, true/false or null, not lists or objects")
+            data = json.dumps(r, ensure_ascii=False, sort_keys=True)
+            if len(data) > TABLE_ROW_CHARS:
+                raise ValueError(f"a row is over {TABLE_ROW_CHARS} characters; keep long text in a wiki page")
+            clean.append((r, data))
+        if key is not None and not COLUMN_RE.fullmatch(key):
+            raise ValueError(f"bad key column {key!r}")
+        now = time.time()
+        with LOCK:
+            con = self._db()
+            have = con.execute("select key from rtable where ns = ? and tbl = ?", (self.agent, t)).fetchone()
+            if have is None:
+                con.execute("insert into rtable(ns, tbl, key, created) values (?,?,?,?)", (self.agent, t, key, now))
+                tkey = key
+            else:
+                tkey = have[0]
+                if key is not None and key != tkey:
+                    con.close()
+                    raise ValueError(f"table {t!r} has key {tkey!r}" if tkey else
+                                     f"table {t!r} was made without a key; it can't get one later")
+            added = replaced = 0
+            for r, data in clean:
+                k = None
+                if tkey:
+                    v = r.get(tkey)
+                    if v is None or isinstance(v, bool) or str(v).strip() == "":
+                        con.close()
+                        raise ValueError(f"every row needs a value in key column {tkey!r}; nothing was added")
+                    k = str(v).strip().casefold()
+                    if con.execute("delete from record where ns = ? and tbl = ? and k = ?", (self.agent, t, k)).rowcount:
+                        replaced += 1
+                        added -= 1
+                con.execute("insert into record(ns, tbl, k, data, updated) values (?,?,?,?,?)",
+                            (self.agent, t, k, data, now))
+                added += 1
+            total = con.execute("select count(*) from record where ns = ? and tbl = ?", (self.agent, t)).fetchone()[0]
+            con.commit(); con.close()
+        return {"table": t, "key": tkey, "added": added, "replaced": replaced, "rows": total}
+
+    def _match(self, row: dict, where: dict) -> bool:
+        for col, cond in where.items():
+            ops = cond if isinstance(cond, dict) else {"=": cond}
+            have = row.get(col)
+            for op, want in ops.items():
+                if op not in TABLE_OPS:
+                    raise ValueError(f"unknown operator {op!r}; use one of {', '.join(TABLE_OPS)}")
+                if op == "in":
+                    if not isinstance(want, list):
+                        raise ValueError("'in' takes a list")
+                    if not any(self._same(have, w) for w in want):
+                        return False
+                    continue
+                if op == "contains":
+                    if have is None or str(want).casefold() not in str(have).casefold():
+                        return False
+                    continue
+                if op in ("=", "!="):
+                    if self._same(have, want) == (op == "!="):
+                        return False
+                    continue
+                a, b = self._num(have), self._num(want)        # < <= > >=: numbers as numbers, else text
+                if have is None:
+                    return False
+                if a is not None and b is not None:
+                    x, y = a, b
+                elif a is None and b is None:
+                    x, y = str(have).casefold(), str(want).casefold()
+                else:
+                    return False                               # a number and a word don't compare
+                if not {"<": x < y, "<=": x <= y, ">": x > y, ">=": x >= y}[op]:
+                    return False
+        return True
+
+    def _same(self, a, b) -> bool:
+        if a is None or b is None or isinstance(a, bool) or isinstance(b, bool):
+            return a == b
+        x, y = self._num(a), self._num(b)
+        if x is not None and y is not None:
+            return x == y
+        return str(a).strip().casefold() == str(b).strip().casefold()
+
+    def table_query(self, table: str, where: dict | None = None, sort: str | None = None, desc: bool = False,
+                    limit: int = 50, offset: int = 0) -> dict:
+        """Rows of one of your tables that match every condition in where, sorted, at most limit of them."""
+        t = self._table_name(table)
+        where = where or {}
+        if not isinstance(where, dict):
+            raise ValueError('where is an object, e.g. {"phase": {">=": 2}, "target": "KRAS"}')
+        con = self._db()
+        have = con.execute("select key from rtable where ns = ? and tbl = ?", (self.agent, t)).fetchone()
+        rows = con.execute("select id, data from record where ns = ? and tbl = ? order by id",
+                           (self.agent, t)).fetchall()
+        con.close()
+        if have is None:
+            raise ValueError(f"no table {t!r}; table_list shows yours")
+        found = []
+        for rid, data in rows:
+            r = json.loads(data)
+            if self._match({**r, "_id": rid}, where):
+                found.append({"_id": rid, **r})
+        if sort:
+            def order(r):
+                v = r.get(sort)
+                n = self._num(v)
+                return (0, n, "") if n is not None else ((1, 0.0, str(v).casefold()) if v is not None else (2, 0.0, ""))
+            present = [r for r in found if r.get(sort) is not None]
+            present.sort(key=order, reverse=bool(desc))
+            found = present + [r for r in found if r.get(sort) is None]     # rows without the column come last
+        limit, offset = max(1, min(int(limit), 200)), max(0, int(offset))
+        out, used = [], 0
+        for r in found[offset:offset + limit]:
+            n = len(json.dumps(r, ensure_ascii=False))
+            if out and used + n > TABLE_OUT_CHARS:
+                break
+            out.append(r)
+            used += n
+        res = {"table": t, "key": have[0], "total": len(found), "returned": len(out), "offset": offset, "rows": out}
+        if offset + len(out) < len(found):
+            res["more"] = f"call again with offset={offset + len(out)} for the next rows"
+        return res
+
+    def table_list(self) -> dict:
+        con = self._db()
+        tabs = con.execute("select tbl, key from rtable where ns = ? order by tbl", (self.agent,)).fetchall()
+        out = []
+        for t, k in tabs:
+            rows = con.execute("select data from record where ns = ? and tbl = ?", (self.agent, t)).fetchall()
+            cols = {}
+            for (d,) in rows:
+                for c in json.loads(d):
+                    cols[c] = cols.get(c, 0) + 1
+            out.append({"table": t, "key": k, "rows": len(rows),
+                        "columns": sorted(cols, key=lambda c: (-cols[c], c))[:TABLE_MAX_COLS]})
+        con.close()
+        return {"tables": out}
+
+    def table_remove(self, table: str, where: dict | None = None, all_rows: bool = False) -> dict:
+        """Remove the rows that match where (e.g. {"_id": 12} or {"name": "KRAS"}); all_rows=true empties and
+        drops the table."""
+        t = self._table_name(table)
+        if not where and not all_rows:
+            raise ValueError("give where to pick rows, or all_rows=true to drop the whole table")
+        with LOCK:
+            con = self._db()
+            if con.execute("select 1 from rtable where ns = ? and tbl = ?", (self.agent, t)).fetchone() is None:
+                con.close()
+                raise ValueError(f"no table {t!r}")
+            if all_rows:
+                n = con.execute("delete from record where ns = ? and tbl = ?", (self.agent, t)).rowcount
+                con.execute("delete from rtable where ns = ? and tbl = ?", (self.agent, t))
+            else:
+                if not isinstance(where, dict):
+                    con.close()
+                    raise ValueError("where is an object")
+                rows = con.execute("select id, data from record where ns = ? and tbl = ?", (self.agent, t)).fetchall()
+                try:
+                    ids = [rid for rid, d in rows if self._match({**json.loads(d), "_id": rid}, where)]
+                except ValueError:
+                    con.close()
+                    raise
+                con.executemany("delete from record where id = ?", [(i,) for i in ids])
+                n = len(ids)
+            left = con.execute("select count(*) from record where ns = ? and tbl = ?", (self.agent, t)).fetchone()[0]
+            con.commit(); con.close()
+        return {"table": t, "removed": n, "rows": left, "dropped": bool(all_rows)}
 
     def fact_current(self, key: str) -> dict:
         con = self._db()

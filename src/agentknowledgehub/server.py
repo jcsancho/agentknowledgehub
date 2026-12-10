@@ -121,7 +121,10 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
                       "answer, rest only on a note marked unchecked or unverified, disagree, or do not name what was asked, read the pages "
                       "they point to with memory_get, and only then your wiki directly. cache_save an answer only when the search said "
                       "asked_before=true (a question that comes back) and you answered with confidence from passages or pages; never "
-                      "an answer resting on an unchecked note or on passages that disagree, a 'not found', or one taken from the cache. To add a new document or knowledge, use the `ingest` prompt (wiki_rules, source_add, "
+                      "an answer resting on an unchecked note or on passages that disagree, a 'not found', or one taken from the cache. "
+                      "For many items with the same fields that you filter or count (a catalogue: proteins with target and "
+                      "trial phase), keep rows in a table (table_add, table_query, table_list, table_remove) rather than "
+                      "pages or facts. To add a new document or knowledge, use the `ingest` prompt (wiki_rules, source_add, "
                       "memory_write, page_patch, index_update, log_append, wiki_check). " + who +
                       "; you search your own wiki unless you pass scope."),
         **auth,
@@ -217,6 +220,39 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
         """The current value of a fact key, its date, support count and history."""
         with refusals():
             return svc().fact_current(key)
+
+    @mcp.tool()
+    def table_add(table: str, rows: list[dict], key: str | None = None) -> dict:
+        """Add rows to one of your tables (made on first use), for many items with the same fields that you
+        filter or count later, e.g. table "proteins" with rows {"name": "KRAS", "target": "GTPase", "phase": 2}.
+        Values are text, numbers, true/false or null; up to 500 rows per call. key (set when the table is made,
+        e.g. "name") identifies a row: adding a row with the same key replaces the old one. Long text belongs in
+        a wiki page; dated single values in fact_record."""
+        with refusals():
+            return svc().table_add(table, rows, key)
+
+    @mcp.tool()
+    def table_query(table: str, where: dict | None = None, sort: str | None = None, desc: bool = False,
+                    limit: int = 50, offset: int = 0) -> dict:
+        """Rows of one of your tables. where holds conditions that must all match: {"target": "KRAS"} (equal;
+        text ignores case, "2" equals 2), or {"phase": {">=": 2}} with operators = != < <= > >= contains in.
+        sort names a column (desc=true for largest first). Returns total matches and at most limit rows (max
+        200), each with its _id; `more` says how to get the next ones."""
+        with refusals():
+            return svc().table_query(table, where, sort, desc, limit, offset)
+
+    @mcp.tool()
+    def table_list() -> dict:
+        """Your tables: name, key column, row count and columns."""
+        with refusals():
+            return svc().table_list()
+
+    @mcp.tool()
+    def table_remove(table: str, where: dict | None = None, all_rows: bool = False) -> dict:
+        """Remove rows from one of your tables that match where (same form as table_query, e.g. {"_id": 12});
+        all_rows=true removes every row and the table itself."""
+        with refusals():
+            return svc().table_remove(table, where, all_rows)
 
     @mcp.tool()
     def cache_lookup(question: str, k: int = 3) -> dict:

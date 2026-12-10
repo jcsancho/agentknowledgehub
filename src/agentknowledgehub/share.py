@@ -31,7 +31,8 @@ from .vault import list_pages, pages_dir, raw_dir, special_file, vault_dir
 
 MANIFEST = "agentknowledgehub-export.json"
 FORMAT = 1
-OWNED = ("wiki", "raw", "files", "CLAUDE.md", "index.md", "log.md", "facts.jsonl", "SOUL.md", MANIFEST)  # what export writes
+OWNED = ("wiki", "raw", "files", "CLAUDE.md", "index.md", "log.md", "facts.jsonl", "tables.jsonl", "SOUL.md",
+         MANIFEST)  # what export writes
 FIRST_EXPORT_OK = {"readme.md", "license"}      # a fresh GitHub repo may hold these; anything else is refused
 PERSONA_SOUL = ".persona-SOUL.md"              # an imported agent soul, until it is moved to .persona/
 FACT_KEYS = ("key", "value", "as_of", "valid_to", "support", "evidence", "created")
@@ -174,9 +175,20 @@ def export_wiki(root: Path, agent: str, out: Path, full: bool = False) -> dict:
                 d["evidence"] = json.loads(d["evidence"] or "[]")
                 f.write(json.dumps(d, ensure_ascii=False, sort_keys=True) + "\n")
         facts = len(rows)
+        con = svc._db()
+        tabs = con.execute("select tbl, key from rtable where ns = ? order by tbl", (agent,)).fetchall()
+        recs = con.execute("select tbl, data from record where ns = ? order by tbl, id", (agent,)).fetchall()
+        con.close()
+        with (out / "tables.jsonl").open("w") as f:
+            for t, k in tabs:
+                f.write(json.dumps({"table": t, "key": k}, ensure_ascii=False) + "\n")
+            for t, d in recs:
+                f.write(json.dumps({"table": t, "row": json.loads(d)}, ensure_ascii=False, sort_keys=True) + "\n")
+        table_rows = len(recs)
 
     manifest = {"format": FORMAT, "agent": agent, "exported": datetime.date.today().isoformat(), "pages": pages,
-                "sources": sources, "facts": facts, "private_included": full, **({"files": files} if full else {})}
+                "sources": sources, "facts": facts, "private_included": full,
+                **({"files": files, "table_rows": table_rows} if full else {})}
     (out / MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n")
     return {**manifest, "out": str(out), "left_out": len(left_out)}
 
@@ -191,6 +203,41 @@ def _empty_wiki(root: Path, agent: str) -> bool:
 
 def _is_url(s: str) -> bool:
     return "://" in s or bool(re.match(r"^[\w.-]+@[\w.-]+:", s))
+
+
+def _read_tables(f: Path) -> dict:
+    """tables.jsonl of a full export: {"table", "key"} lines, then {"table", "row"} lines. Checked whole before
+    anything changes, like the facts."""
+    from .service import COLUMN_RE, TABLE_RE
+    out = {"tables": {}, "rows": []}
+    if not f.is_file():
+        return out
+    for n, line in enumerate(f.read_text().splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            d = json.loads(line)
+            t = d["table"]
+            if not (isinstance(t, str) and TABLE_RE.fullmatch(t)):
+                raise ValueError("bad table name")
+            if "row" in d:
+                r = d["row"]
+                if t not in out["tables"] or not isinstance(r, dict) or not all(
+                        isinstance(c, str) and COLUMN_RE.fullmatch(c) and (v is None or isinstance(v, (str, int, float, bool)))
+                        for c, v in r.items()):
+                    raise ValueError("bad row")
+                k = out["tables"][t]
+                if k and (r.get(k) is None or isinstance(r.get(k), bool) or str(r.get(k)).strip() == ""):
+                    raise ValueError(f"row without key {k!r}")
+                out["rows"].append((t, r))
+            else:
+                k = d.get("key")
+                if k is not None and not (isinstance(k, str) and COLUMN_RE.fullmatch(k)):
+                    raise ValueError("bad key column")
+                out["tables"][t] = k
+        except (ValueError, KeyError, TypeError) as e:
+            raise SystemExit(f"{f.name} line {n} is not a valid table line ({e}); nothing was imported") from None
+    return out
 
 
 def _read_facts(f: Path) -> list[dict]:
@@ -243,6 +290,7 @@ def import_wiki(root: Path, agent: str, source: str, replace: bool = False) -> d
         if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
             raise SystemExit(f"unsupported export format in {source}")
         facts = _read_facts(src / "facts.jsonl")
+        tables = _read_tables(src / "tables.jsonl")
 
         root.mkdir(parents=True, exist_ok=True)
         stage = root / f".import-{agent}"          # a dot-folder is never a wiki; renamed into place when complete
@@ -282,6 +330,15 @@ def import_wiki(root: Path, agent: str, source: str, replace: bool = False) -> d
         con.execute("delete from search_cache where ns = ?", (agent,))
         con.execute("delete from asked where ns = ?", (agent,))
         con.execute("delete from rule where ns = ?", (agent,))
+        con.execute("delete from record where ns = ?", (agent,))
+        con.execute("delete from rtable where ns = ?", (agent,))
+        now = datetime.datetime.now().timestamp()
+        for t, k in tables["tables"].items():
+            con.execute("insert into rtable(ns, tbl, key, created) values (?,?,?,?)", (agent, t, k, now))
+        for t, r in tables["rows"]:
+            k = str(r[tables["tables"][t]]).strip().casefold() if tables["tables"][t] else None
+            con.execute("insert into record(ns, tbl, k, data, updated) values (?,?,?,?,?)",
+                        (agent, t, k, json.dumps(r, ensure_ascii=False, sort_keys=True), now))
         for d in facts:
             con.execute("insert into fact(ns, key, value, as_of, valid_to, support, evidence, created) "
                         "values (?,?,?,?,?,?,?,?)",
@@ -303,7 +360,8 @@ def import_wiki(root: Path, agent: str, source: str, replace: bool = False) -> d
                 warning = "some rule pages could not be read: they stay searchable but rule_list will not show them"
     con.close()
     return {"agent": agent, "wiki": str(dest), "from": manifest.get("agent"), "exported": manifest.get("exported"),
-            "pages": pages, "sources": sources, "facts": len(facts), "warning": warning}
+            "pages": pages, "sources": sources, "facts": len(facts), "table_rows": len(tables["rows"]),
+            "warning": warning}
 
 
 # ---------- managing wikis: list, delete ----------
@@ -365,7 +423,7 @@ def wiki_delete(root: Path, agent: str, yes: bool = False) -> dict:
         raise SystemExit(f"this removes wiki {agent!r}: {what}, plus its search index, facts, rules and cached "
                          "answers. Run again with --yes to do it")
     idx = root / ".index"
-    for name, tables in (("memservice.db", ("fact", "rule", "search_cache", "asked", "persona_proposal")),
+    for name, tables in (("memservice.db", ("fact", "rule", "search_cache", "asked", "persona_proposal", "record", "rtable")),
                          ("proposals.db", ("proposal",))):
         if (idx / name).is_file():
             con = sqlite3.connect(idx / name, timeout=30)

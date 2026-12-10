@@ -15,6 +15,9 @@ rules, and a short profile of you. No cloud, no account, no API key, and the ser
   dropped automatically when a source page changes. Only questions that come back are cached: a search says
   `asked_before: true` when the agent asked something this close between 30 minutes and 30 days ago
   (searching again inside one task doesn't count), so one-off questions cost no extra `cache_save` call. The log behind this keeps only each question's embedding, never its text.
+- **Tables.** For many items with the same fields (proteins with target and trial phase, leads, papers), an
+  agent keeps rows in a table and asks `table_query("proteins", where={"phase": {">=": 2}}, sort="phase")`.
+  An optional key column (`name`) turns a repeat row into an update. Tables are per agent and go into backups.
 - **Several agents, one memory.** Each agent owns a wiki. Others can read it, or propose edits the owner
   reviews, only if you allow it in `acl.json`. Private pages never leave their owner.
 
@@ -211,6 +214,7 @@ Every non-dot folder in the memory folder is treated as an agent's wiki, so keep
 | `source_add`, `source_list`, `source_get` | file immutable sources in `raw/` |
 | `fact_record`, `fact_current` | dated facts with history |
 | `cache_lookup`, `cache_save` | the answer cache |
+| `table_add`, `table_query`, `table_list`, `table_remove` | tables of rows you filter and sort (a catalogue) |
 | `rule_add`, `rule_list` | standing rules with validity windows |
 | `memory_propose`, `memory_pending`, `memory_review` | edits to another agent's wiki, reviewed by its owner |
 | `persona_get`, `soul_get`, `persona_propose` | your profile and the agent's own soul file |
