@@ -1,4 +1,4 @@
-"""Command line: agentknowledgehub init | serve | tokens | list | delete | export | import | backup | share."""
+"""Command line: agentknowledgehub install | init | serve | tokens | list | delete | export | import | backup | share."""
 from __future__ import annotations
 
 import argparse
@@ -129,10 +129,55 @@ def _share(a):
     print(f"they add it with: agentknowledgehub import {r['remote']} --agent <name>")
 
 
+def _install(a):
+    from .install import apply, plan
+    root = Path(a.root).expanduser()
+    agents_dir = a.agents_dir
+    if not agents_dir:
+        if not sys.stdin.isatty():
+            raise SystemExit("give the folder that holds your agents with --agents-dir")
+        agents_dir = input("Where do your agents live? [~/agents] ").strip() or "~/agents"
+    split = lambda v: [x.strip() for x in v.split(",") if x.strip()] if v else None
+    rows = plan(root, Path(agents_dir), split(a.only), split(a.skip), a.create_missing)
+    if not rows:
+        raise SystemExit(f"no agent folders (a folder with a CLAUDE.md or AGENTS.md) in {agents_dir}")
+    say = {"move": "move wiki to the memory folder, link it back, wire up", "create": "create a wiki, wire up",
+           "done": "wiki already moved; check the wiring"}
+    for r in rows:
+        print(f"  {r['agent']:<28} {say.get(r['action']) or 'skip: ' + r['why']}")
+    todo = [r for r in rows if r["action"] != "skip"]
+    if not todo or a.dry_run:
+        print("nothing to do" if not todo else "dry run: nothing changed")
+        return
+    print(f"memory folder: {root}")
+    if not a.yes:
+        if not sys.stdin.isatty():
+            raise SystemExit("run again with --yes to do it")
+        if input(f"Go ahead with {len(todo)} agents? [y/N] ").strip().lower() not in ("y", "yes"):
+            raise SystemExit("nothing changed")
+    for r in apply(root, todo):
+        print(f"  {r['agent']:<28} " + ("; ".join(r["changes"]) or "nothing to change"))
+    print("done. Restart each agent; `/mcp` should show agentknowledgehub connected. The first start builds the "
+          "search index in the background (big wikis take minutes; keyword search works meanwhile).")
+    if any(r["action"] == "move" for r in todo):
+        print("the moved wikis now show as deleted plus a link in each agent's git repo; commit that if you keep the "
+              "agents in git. Their off-machine copy is now `agentknowledgehub backup`.")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="agentknowledgehub", description="Local MCP memory server for AI agents.")
     p.add_argument("--version", action="version", version=f"%(prog)s {__import__('agentknowledgehub').__version__}")
     sub = p.add_subparsers(required=True, dest="cmd")
+
+    s = sub.add_parser("install", help="move your agents' wikis into the memory folder and connect each agent")
+    s.add_argument("--root", default=str(DEFAULT_ROOT))
+    s.add_argument("--agents-dir", help="folder with one folder per agent (asked if left out), e.g. ~/agents")
+    s.add_argument("--only", help="comma-separated agent names to include")
+    s.add_argument("--skip", help="comma-separated agent names to leave alone")
+    s.add_argument("--create-missing", action="store_true", help="give agents without a wiki a new one")
+    s.add_argument("--dry-run", action="store_true", help="show what would happen, change nothing")
+    s.add_argument("--yes", action="store_true", help="don't ask before changing anything")
+    s.set_defaults(fn=_install)
 
     s = sub.add_parser("init", help="create the memory root and an agent's wiki (or link an existing folder)")
     s.add_argument("--root", default=str(DEFAULT_ROOT))

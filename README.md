@@ -133,6 +133,32 @@ uv run agentknowledgehub serve --agent me     # stdio server; point your client 
 `/plugin uninstall agentknowledgehub` (or remove the MCP entry from your client). Your notes stay in
 `~/.agentknowledgehub`; delete that folder and `~/.cache/agentknowledgehub` to remove everything.
 
+## Connect a folder of agents at once
+
+If each of your agents has its own folder (for example `~/agents/<name>/`, with a `CLAUDE.md` or `AGENTS.md`
+and a wiki folder named `<name>-wiki`), one command moves every wiki into the memory folder and connects
+every agent:
+
+```bash
+uvx --from git+https://github.com/jcsancho/agentknowledgehub agentknowledgehub install
+```
+
+It asks where your agents live, shows one line per agent, and asks before changing anything. For each agent
+it:
+
+- moves `<name>-wiki` to `~/.agentknowledgehub/<name>` and leaves a link at the old path, so paths in the
+  agent's instructions and scripts keep working;
+- adds the `agentknowledgehub` server (`--agent <name>`) to the agent's `.mcp.json`, keeping other servers;
+- approves the server and allows its tools in the agent's `.claude/settings.local.json`, so it starts
+  without a prompt;
+- adds a short "Memory: Agent Knowledge Hub" section to the agent's `CLAUDE.md` (once).
+
+Then restart each agent. The first start builds the search index in the background; keyword search works
+meanwhile. Options: `--agents-dir DIR`, `--dry-run`, `--yes`, `--only a,b`, `--skip a,b`, and
+`--create-missing` to give agents without a wiki a new one. Running it again changes nothing that is done.
+It never runs git: if your agents are in git, each moved wiki shows as deleted plus a link until you
+commit, and `agentknowledgehub backup` is the wikis' copy off the machine.
+
 ## Use your existing notes
 
 ```
