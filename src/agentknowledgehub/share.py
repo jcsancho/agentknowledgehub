@@ -244,6 +244,7 @@ def import_wiki(root: Path, agent: str, source: str, replace: bool = False) -> d
     with con:
         con.execute("delete from fact where ns = ?", (agent,))
         con.execute("delete from search_cache where ns = ?", (agent,))
+        con.execute("delete from asked where ns = ?", (agent,))
         con.execute("delete from rule where ns = ?", (agent,))
         for d in facts:
             con.execute("insert into fact(ns, key, value, as_of, valid_to, support, evidence, created) "
@@ -328,7 +329,7 @@ def wiki_delete(root: Path, agent: str, yes: bool = False) -> dict:
         raise SystemExit(f"this removes wiki {agent!r}: {what}, plus its search index, facts, rules and cached "
                          "answers. Run again with --yes to do it")
     idx = root / ".index"
-    for name, tables in (("memservice.db", ("fact", "rule", "search_cache", "persona_proposal")),
+    for name, tables in (("memservice.db", ("fact", "rule", "search_cache", "asked", "persona_proposal")),
                          ("proposals.db", ("proposal",))):
         if (idx / name).is_file():
             con = sqlite3.connect(idx / name, timeout=30)

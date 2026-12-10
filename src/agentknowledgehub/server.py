@@ -119,9 +119,9 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
                       "cached answer to the same question (use one only if its cached_question asks the same thing); a very close fresh "
                       "one comes alone (cache_only), and if it asks something else, search again with cached=false. If the passages do not "
                       "answer, rest only on a note marked unchecked or unverified, disagree, or do not name what was asked, read the pages "
-                      "they point to with memory_get, and only then your wiki directly. Once you answer with confidence (from passages or "
-                      "pages), cache_save it, except an answer resting on an unchecked note or on passages that disagree, a 'not found', "
-                      "or one taken from the cache. To add a new document or knowledge, use the `ingest` prompt (wiki_rules, source_add, "
+                      "they point to with memory_get, and only then your wiki directly. cache_save an answer only when the search said "
+                      "asked_before=true (a question that comes back) and you answered with confidence from passages or pages; never "
+                      "an answer resting on an unchecked note or on passages that disagree, a 'not found', or one taken from the cache. To add a new document or knowledge, use the `ingest` prompt (wiki_rules, source_add, "
                       "memory_write, page_patch, index_update, log_append, wiki_check). " + who +
                       "; you search your own wiki unless you pass scope."),
         **auth,
@@ -150,7 +150,8 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
         cached_question asks the same thing as yours), and `outdated`: old answers whose source pages changed
         (read changed_pages and check before reusing; each is reported once). A fresh cached answer very close to
         your question comes alone (cache_only=true, no passages); if its cached_question asks something else, call
-        again with cached=false to search without the cache. A hit with `same_section_as: i` lies
+        again with cached=false to search without the cache. Own scope also returns `asked_before`: true when you
+        asked a question this close in the last 30 days; only then is the answer worth a cache_save. A hit with `same_section_as: i` lies
         inside hit i's section. vectors_building: that index still answers partly by keyword."""
         sc = scope if scope in ("own", "all") else [s.strip() for s in scope.split(",") if s.strip()]
         with refusals():
@@ -228,9 +229,10 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
 
     @mcp.tool()
     def cache_save(question: str, answer: str, pages: list[str]) -> dict:
-        """After answering from your wiki with confidence (from search passages or pages), save the question, the
-        answer and the wiki pages it came from (paths like wiki/x.md), so the next ask can skip the search. Don't
-        save "not found" answers, answers taken from the cache, or answers that rest only on a note marked
+        """Save a question that comes back: call it only when memory_search returned asked_before=true and you
+        answered from your wiki with confidence (from search passages or pages). Give the question, the answer and
+        the wiki pages it came from (paths like wiki/x.md), so the next ask can skip the search. Don't save
+        one-off questions, "not found" answers, answers taken from the cache, or answers that rest only on a note marked
         unchecked or unverified or on passages that disagree."""
         with refusals():
             return svc().cache_save(question, answer, pages)

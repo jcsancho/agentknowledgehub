@@ -16,6 +16,8 @@ FleetMemory (fleet.py) is the retrieval and write core. This layer adds:
     finds earlier questions close in meaning and returns their answers with sources. An entry is
     dropped when any source page changed (sha256) or vanished, or when it is older than its TTL.
     Entries are per agent; the caller confirms the cached question really is its question.
+    Only questions that come back are worth saving: an own-scope search logs the question's embedding (never
+    its text) and returns asked_before=true when the same agent asked something this close within ASKED_DAYS.
   - profile: persona_get serves <root>/.persona/user/PERSONA.md and SOUL.md (the same for every agent),
     soul_get the caller's own <root>/.persona/agents/<agent>/SOUL.md. The user edits these files by hand;
     files over the line or byte cap are refused, not truncated.
@@ -53,6 +55,10 @@ SECTIONS_TOTAL = 16000   # all sections of one search together
 SEARCH_CACHE_K = 2       # cached answers returned with an own-scope search
 CACHE_ALONE_SIM = 0.92   # a fresh cached answer this close is returned alone, without passages (Dec 2 fix):
                          # on the Nov 26 reworded set no wrong entry reached 0.87 (max 0.870) and no twin 0.92
+ASKED_SIM = 0.85         # a question this close to an earlier one counts as asked again. Dec 10 check on 8
+                         # reworded pairs (0.76-0.96, 5 of 8 caught) and 10 close-but-different pairs (max 0.835)
+ASKED_DAYS = 30          # how long the question log remembers; it holds no answers, so nothing in it goes stale
+ASKED_MAX = 2000         # rows kept per agent, newest first
 HEADING = re.compile(r"^(#{1,6})\s", re.M)
 FENCE = re.compile(r"^ {0,3}(```|~~~)", re.M)
 PERSONA_MAX_LINES = 40         # per served file; the builder enforces the same cap
@@ -118,6 +124,7 @@ class MemoryService:
                     "claim text, evidence text, created real)")
         con.execute("create table if not exists search_cache(id integer primary key, ns text, question text, "
                     "answer text, sources text, created real, expires real, hits integer default 0, vec blob)")
+        con.execute("create table if not exists asked(id integer primary key, ns text, at real, vec blob)")
         return con
 
     def _private(self, ns: str, rel: str, text: str | None) -> bool:
@@ -215,6 +222,11 @@ class MemoryService:
                 extra = {"cached": c["candidates"], **({"outdated": c["outdated"]} if c["outdated"] else {})}
             except Exception as e:
                 extra = {"cached": [], "cache_error": f"{type(e).__name__}: {e}"[:200]}
+            try:                                      # a retry with cached=False is not logged: not a second ask
+                extra["asked_before"] = self._seen_before(query)
+            except Exception as e:
+                extra["asked_before"] = False
+                extra["cache_error"] = f"{type(e).__name__}: {e}"[:200]
             top = (extra.get("cached") or [None])[0]
             if top and top["similarity"] >= CACHE_ALONE_SIM and not extra.get("outdated"):
                 # a strong, fresh hit: send it alone so a repeat costs one small result, not 16,000 characters
@@ -814,6 +826,21 @@ class MemoryService:
         if is_private("wiki/" + p.relative_to(wiki).as_posix(), data.decode("utf-8", "replace")):
             return None                                # private pages never back a cache entry
         return hashlib.sha256(data).hexdigest()
+
+    def _seen_before(self, question: str) -> bool:
+        """Log this question (its embedding only) and say whether this agent asked one this close before."""
+        v = embed([question.strip()])[0]
+        now = time.time()
+        with LOCK:
+            con = self._db()
+            con.execute("delete from asked where ns = ? and at < ?", (self.agent, now - ASKED_DAYS * 86400))
+            rows = con.execute("select vec from asked where ns = ?", (self.agent,)).fetchall()
+            seen = any(float(np.frombuffer(r[0], dtype="float32") @ v) >= ASKED_SIM for r in rows)
+            con.execute("insert into asked(ns, at, vec) values (?,?,?)", (self.agent, now, v.astype("float32").tobytes()))
+            con.execute("delete from asked where ns = ? and id not in (select id from asked where ns = ? "
+                        "order by at desc, id desc limit ?)", (self.agent, self.agent, ASKED_MAX))
+            con.commit(); con.close()
+        return seen
 
     def cache_save(self, question: str, answer: str, pages: list[str], ttl_days: float = CACHE_TTL_DAYS) -> dict:
         """Save one search result. Every source page must exist in the caller's own wiki; its hash is stored

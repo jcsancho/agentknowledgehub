@@ -19,8 +19,8 @@ once where they are (`<memory folder>/.persona/`) so they can fill them in.
    `cached=false`.
 2. If the passages don't settle it, read the pages they point to with `memory_get`.
 3. For a dated value ("the current X", "as of"), check `fact_current` with the fact key.
-4. After answering with confidence from passages or pages, `cache_save` the question, answer and pages.
-   Don't cache "not found" answers, answers taken from the cache, or answers resting on an unchecked note.
+4. Only when `memory_search` returned `asked_before: true` (the question came back) and you answered with
+   confidence from passages or pages, `cache_save` the question, answer and pages. Don't cache one-off questions, "not found" answers, answers taken from the cache, or answers resting on an unchecked note.
 
 ## Saving knowledge
 - A new note or summary: `memory_write` a page under `wiki/` with a `# Title` and a `## Sources` section,

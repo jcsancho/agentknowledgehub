@@ -174,6 +174,7 @@ def test_delete_needs_yes_moves_to_trash_and_clears_index(home, tmp_path):
     export_wiki(home, "me", tmp_path / "out", full=True)
     import_wiki(home, "alice", str(tmp_path / "out"))
     (home / ".index" / "alice.db").write_text("x")
+    MemoryService(home, "alice")._seen_before("What is in Alice's wiki?")         # puts a row in the question log
     (home / ".index" / "acl.json").write_text(json.dumps({"alice": {"read": ["me"]}}))
     with pytest.raises(SystemExit):
         wiki_delete(home, "alice")
@@ -184,6 +185,7 @@ def test_delete_needs_yes_moves_to_trash_and_clears_index(home, tmp_path):
     assert MemoryService(home, "me").fact_current("router.score")["current"]      # other wikis keep their facts
     con = MemoryService(home, "me")._db()
     assert con.execute("select count(*) from fact where ns = 'alice'").fetchone()[0] == 0
+    assert con.execute("select count(*) from asked where ns = 'alice'").fetchone()[0] == 0
     con.close()
     assert r["still_named_in"] == [str(home / ".index" / "acl.json")]
     with pytest.raises(SystemExit):

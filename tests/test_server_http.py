@@ -405,3 +405,21 @@ def test_oversize_persona_is_refused_not_truncated(server):
     with pytest.raises(RuntimeError):
         run(as_agent(server, "beta", lambda s: c.call(s, "soul_get")))
     p.write_text(good)
+
+
+def test_search_flags_a_question_only_when_it_comes_back(server):
+    q = "Which dataset do the Gamma notes talk about?"
+
+    async def ask(s):
+        first = await c.call(s, "memory_search", query=q)
+        retry = await c.call(s, "memory_search", query=q, cached=False)       # a retry is not a second ask
+        other = await c.call(s, "memory_search", query="Who wrote the Gamma notes?")
+        again = await c.call(s, "memory_search", query=q)
+        return first, retry, other, again
+    first, retry, other, again = run(as_agent(server, "gamma", ask))
+    assert first["asked_before"] is False and "asked_before" not in retry
+    assert other["asked_before"] is False and again["asked_before"] is True
+    beta = run(as_agent(server, "beta", lambda s: c.call(s, "memory_search", query=q)))
+    assert beta["asked_before"] is False                                     # each agent has its own log
+    allscope = run(as_agent(server, "gamma", lambda s: c.call(s, "memory_search", query=q, scope="all")))
+    assert "asked_before" not in allscope
