@@ -17,7 +17,8 @@ FleetMemory (fleet.py) is the retrieval and write core. This layer adds:
     dropped when any source page changed (sha256) or vanished, or when it is older than its TTL.
     Entries are per agent; the caller confirms the cached question really is its question.
     Only questions that come back are worth saving: an own-scope search logs the question's embedding (never
-    its text) and returns asked_before=true when the same agent asked something this close within ASKED_DAYS.
+    its text) and returns asked_before=true when the same agent asked something this close within ASKED_DAYS,
+    at least ASKED_GAP_MIN minutes earlier (searching again inside one task is not a question coming back).
   - profile: persona_get serves <root>/.persona/user/PERSONA.md and SOUL.md (the same for every agent),
     soul_get the caller's own <root>/.persona/agents/<agent>/SOUL.md. The user edits these files by hand;
     files over the line or byte cap are refused, not truncated.
@@ -59,6 +60,7 @@ ASKED_SIM = 0.85         # a question this close to an earlier one counts as ask
                          # reworded pairs (0.76-0.96, 5 of 8 caught) and 10 close-but-different pairs (max 0.835)
 ASKED_DAYS = 30          # how long the question log remembers; it holds no answers, so nothing in it goes stale
 ASKED_MAX = 2000         # rows kept per agent, newest first
+ASKED_GAP_MIN = 30       # an earlier ask counts only if it is at least this old: repeats inside one task don't
 HEADING = re.compile(r"^(#{1,6})\s", re.M)
 FENCE = re.compile(r"^ {0,3}(```|~~~)", re.M)
 PERSONA_MAX_LINES = 40         # per served file; the builder enforces the same cap
@@ -216,22 +218,23 @@ class MemoryService:
         if mode not in ("full", "index"):
             raise ValueError("mode is 'full' or 'index'")
         extra = {}
+        if scope == "own" and (query or "").strip():
+            try:                                      # tells the agent whether this answer is worth a cache_save
+                extra["asked_before"] = self._seen_before(query)
+            except Exception as e:
+                extra = {"asked_before": False, "cache_error": f"{type(e).__name__}: {e}"[:200]}
         if cached and scope == "own" and (query or "").strip():
             try:                                      # the cache is a bonus: search works without it
                 c = self.cache_lookup(query, k=SEARCH_CACHE_K)
-                extra = {"cached": c["candidates"], **({"outdated": c["outdated"]} if c["outdated"] else {})}
+                extra.update({"cached": c["candidates"], **({"outdated": c["outdated"]} if c["outdated"] else {})})
             except Exception as e:
-                extra = {"cached": [], "cache_error": f"{type(e).__name__}: {e}"[:200]}
-            try:                                      # a retry with cached=False is not logged: not a second ask
-                extra["asked_before"] = self._seen_before(query)
-            except Exception as e:
-                extra["asked_before"] = False
-                extra["cache_error"] = f"{type(e).__name__}: {e}"[:200]
+                extra.update({"cached": [], "cache_error": f"{type(e).__name__}: {e}"[:200]})
             top = (extra.get("cached") or [None])[0]
             if top and top["similarity"] >= CACHE_ALONE_SIM and not extra.get("outdated"):
                 # a strong, fresh hit: send it alone so a repeat costs one small result, not 16,000 characters
                 return {"mode": mode, "cache_only": True, "cached": [top], ("hits" if mode == "full" else "rows"): [],
-                        "miss": False, "note": "a cached answer to a question very close to yours; use it only if its "
+                        "miss": False, "asked_before": extra["asked_before"],
+                        "note": "a cached answer to a question very close to yours; use it only if its "
                                 "cached_question asks the same thing, else search again with cached=false"}
         with LOCK:
             # ask for more than needed, then drop private pages of other agents and superseded rules
@@ -834,7 +837,8 @@ class MemoryService:
         with LOCK:
             con = self._db()
             con.execute("delete from asked where ns = ? and at < ?", (self.agent, now - ASKED_DAYS * 86400))
-            rows = con.execute("select vec from asked where ns = ?", (self.agent,)).fetchall()
+            rows = con.execute("select vec from asked where ns = ? and at <= ?",
+                               (self.agent, now - ASKED_GAP_MIN * 60)).fetchall()
             seen = any(float(np.frombuffer(r[0], dtype="float32") @ v) >= ASKED_SIM for r in rows)
             con.execute("insert into asked(ns, at, vec) values (?,?,?)", (self.agent, now, v.astype("float32").tobytes()))
             con.execute("delete from asked where ns = ? and id not in (select id from asked where ns = ? "
@@ -908,7 +912,8 @@ class MemoryService:
                     outdated.append({"cached_question": cq, "old_answer": ca, "changed_pages": changed,
                                      "unchanged_pages": [s["page"] for s in src if s["page"] not in changed],
                                      "note": "source pages changed since this answer: read the changed pages "
-                                             "and check the answer before using it, then cache_save again"})
+                                             "and check the answer before using it, then cache_save again if this search said "
+                                             "asked_before=true"})
                     continue
                 con.execute("update search_cache set hits = hits + 1 where id = ?", (cid,))
                 out.append({"id": cid, "cached_question": cq, "answer": ca, "pages": [s["page"] for s in src],

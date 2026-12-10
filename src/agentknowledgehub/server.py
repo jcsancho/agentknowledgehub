@@ -151,7 +151,7 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
         (read changed_pages and check before reusing; each is reported once). A fresh cached answer very close to
         your question comes alone (cache_only=true, no passages); if its cached_question asks something else, call
         again with cached=false to search without the cache. Own scope also returns `asked_before`: true when you
-        asked a question this close in the last 30 days; only then is the answer worth a cache_save. A hit with `same_section_as: i` lies
+        asked a question this close between 30 minutes and 30 days ago; only then is the answer worth a cache_save. A hit with `same_section_as: i` lies
         inside hit i's section. vectors_building: that index still answers partly by keyword."""
         sc = scope if scope in ("own", "all") else [s.strip() for s in scope.split(",") if s.strip()]
         with refusals():

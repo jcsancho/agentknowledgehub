@@ -13,8 +13,8 @@ rules, and a short profile of you. No cloud, no account, no API key, and the ser
   source, quote and support count.
 - **Answer cache.** Earlier answers to questions close in meaning come back with their source pages, and are
   dropped automatically when a source page changes. Only questions that come back are cached: a search says
-  `asked_before: true` when the agent asked something this close in the last 30 days, so one-off questions
-  cost no extra `cache_save` call. The log behind this keeps only each question's embedding, never its text.
+  `asked_before: true` when the agent asked something this close between 30 minutes and 30 days ago
+  (searching again inside one task doesn't count), so one-off questions cost no extra `cache_save` call. The log behind this keeps only each question's embedding, never its text.
 - **Several agents, one memory.** Each agent owns a wiki. Others can read it, or propose edits the owner
   reviews, only if you allow it in `acl.json`. Private pages never leave their owner.
 

@@ -408,18 +408,31 @@ def test_oversize_persona_is_refused_not_truncated(server):
 
 
 def test_search_flags_a_question_only_when_it_comes_back(server):
+    import sqlite3
     q = "Which dataset do the Gamma notes talk about?"
+    db = server["root"] / ".index" / "memservice.db"
+
+    def age_log():                                                  # pretend every logged ask is an hour old
+        con = sqlite3.connect(db)
+        with con:
+            con.execute("update asked set at = at - 3600")
+        con.close()
 
     async def ask(s):
-        first = await c.call(s, "memory_search", query=q)
-        retry = await c.call(s, "memory_search", query=q, cached=False)       # a retry is not a second ask
-        other = await c.call(s, "memory_search", query="Who wrote the Gamma notes?")
-        again = await c.call(s, "memory_search", query=q)
-        return first, retry, other, again
-    first, retry, other, again = run(as_agent(server, "gamma", ask))
-    assert first["asked_before"] is False and "asked_before" not in retry
-    assert other["asked_before"] is False and again["asked_before"] is True
-    beta = run(as_agent(server, "beta", lambda s: c.call(s, "memory_search", query=q)))
+        return await c.call(s, "memory_search", query=q)
+    first = run(as_agent(server, "gamma", ask))
+    soon = run(as_agent(server, "gamma", ask))                      # same task, minutes later: not a second ask
+    assert first["asked_before"] is False and soon["asked_before"] is False
+    age_log()
+    other = run(as_agent(server, "gamma", lambda s: c.call(s, "memory_search", query="Who wrote the Gamma notes?")))
+    again = run(as_agent(server, "gamma", ask))
+    retry = run(as_agent(server, "gamma", lambda s: c.call(s, "memory_search", query=q, cached=False, mode="index")))
+    assert other["asked_before"] is False and again["asked_before"] is True and retry["asked_before"] is True
+    beta = run(as_agent(server, "beta", ask))
     assert beta["asked_before"] is False                                     # each agent has its own log
     allscope = run(as_agent(server, "gamma", lambda s: c.call(s, "memory_search", query=q, scope="all")))
     assert "asked_before" not in allscope
+    from agentknowledgehub.service import MemoryService
+    MemoryService(server["root"], "gamma").cache_save(q, "Wren", ["wiki/g.md"])
+    hit = run(as_agent(server, "gamma", ask))
+    assert hit["cache_only"] is True and hit["asked_before"] is True        # a cache hit still carries the flag
