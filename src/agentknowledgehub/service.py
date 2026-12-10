@@ -72,7 +72,7 @@ TABLE_MAX_ROWS = 500      # rows per table_add call
 TABLE_MAX_COLS = 50
 TABLE_ROW_CHARS = 10000   # one row as JSON
 TABLE_OUT_CHARS = 20000   # rows returned by one table_query
-NUMBER_RE = re.compile(r"[+-]?\d+(\.\d+)?")
+NUMBER_RE = re.compile(r"[+-]?(0|[1-9]\d{0,29})(\.\d{0,29}[1-9])?")   # plain decimals only: "007", "1.10" stay words
 TABLE_OPS = ("=", "!=", "<", "<=", ">", ">=", "contains", "in")
 HEADING = re.compile(r"^(#{1,6})\s", re.M)
 FENCE = re.compile(r"^ {0,3}(```|~~~)", re.M)
@@ -942,7 +942,8 @@ class MemoryService:
     @staticmethod
     def _num(v):
         """The exact value of a number, or of plain decimal text ("2", "-1.5"); else None. Exact, so long IDs
-        stay distinct; text with commas, '_' or exponents ("1,2", "1_1", "1E3"), "NaN" and bools are words."""
+        stay distinct. Text with commas, '_', exponents, leading or trailing zeros ("1,2", "1_1", "1E3", "007",
+        "1.10"), over 30 digits, "NaN" and bools are words."""
         if isinstance(v, bool) or v is None:
             return None
         if isinstance(v, int):
@@ -956,7 +957,7 @@ class MemoryService:
     def _row_key(cls, v) -> str:
         """The stored form of a key value, matching how queries compare: 2, 2.0 and "2" are one key."""
         n = cls._num(v)
-        return f"#{n}" if n is not None else str(v).strip().casefold()
+        return f"n:{n}" if n is not None else "s:" + str(v).strip().casefold()
 
     def _table_name(self, table: str) -> str:
         t = (table or "").strip()
@@ -993,33 +994,37 @@ class MemoryService:
         now = time.time()
         with LOCK:
             con = self._db()
-            have = con.execute("select key from rtable where ns = ? and tbl = ?", (self.agent, t)).fetchone()
-            if have is None:
-                con.execute("insert into rtable(ns, tbl, key, created) values (?,?,?,?)", (self.agent, t, key, now))
-                tkey = key
-            else:
-                tkey = have[0]
-                if key is not None and key != tkey:
-                    con.close()
-                    raise ValueError(f"table {t!r} has key {tkey!r}" if tkey else
-                                     f"table {t!r} was made without a key; it can't get one later")
-            added = replaced = 0
-            for r, data in clean:
-                k = None
-                if tkey:
-                    v = r.get(tkey)
-                    if v is None or isinstance(v, bool) or str(v).strip() == "":
-                        con.close()
-                        raise ValueError(f"every row needs a value in key column {tkey!r}; nothing was added")
-                    k = self._row_key(v)
-                    if con.execute("delete from record where ns = ? and tbl = ? and k = ?", (self.agent, t, k)).rowcount:
-                        replaced += 1
-                        added -= 1
-                con.execute("insert into record(ns, tbl, k, data, updated) values (?,?,?,?,?)",
-                            (self.agent, t, k, data, now))
-                added += 1
-            total = con.execute("select count(*) from record where ns = ? and tbl = ?", (self.agent, t)).fetchone()[0]
-            con.commit(); con.close()
+            try:
+                have = con.execute("select key from rtable where ns = ? and tbl = ?", (self.agent, t)).fetchone()
+                if have is None:
+                    con.execute("insert into rtable(ns, tbl, key, created) values (?,?,?,?)", (self.agent, t, key, now))
+                    tkey = key
+                else:
+                    tkey = have[0]
+                    if key is not None and key != tkey:
+                        raise ValueError(f"table {t!r} has key {tkey!r}" if tkey else
+                                         f"table {t!r} was made without a key; it can't get one later")
+                added = replaced = 0
+                for r, data in clean:
+                    k = None
+                    if tkey:
+                        v = r.get(tkey)
+                        if v is None or isinstance(v, bool) or str(v).strip() == "":
+                            raise ValueError(f"every row needs a value in key column {tkey!r}; nothing was added")
+                        k = self._row_key(v)
+                        if con.execute("delete from record where ns = ? and tbl = ? and k = ?", (self.agent, t, k)).rowcount:
+                            replaced += 1
+                            added -= 1
+                    con.execute("insert into record(ns, tbl, k, data, updated) values (?,?,?,?,?)",
+                                (self.agent, t, k, data, now))
+                    added += 1
+                total = con.execute("select count(*) from record where ns = ? and tbl = ?", (self.agent, t)).fetchone()[0]
+                con.commit()
+            except BaseException:
+                con.rollback()
+                raise
+            finally:
+                con.close()
         return {"table": t, "key": tkey, "added": added, "replaced": replaced, "rows": total}
 
     def _match(self, row: dict, where: dict) -> bool:
@@ -1059,8 +1064,10 @@ class MemoryService:
         return True
 
     def _same(self, a, b) -> bool:
-        if a is None or b is None or isinstance(a, bool) or isinstance(b, bool):
-            return a == b
+        if a is None or b is None:
+            return a is b
+        if isinstance(a, bool) or isinstance(b, bool):         # true is not 1
+            return isinstance(a, bool) and isinstance(b, bool) and a == b
         x, y = self._num(a), self._num(b)
         if x is not None and y is not None:
             return x == y
@@ -1129,26 +1136,26 @@ class MemoryService:
             raise ValueError("give where to pick rows, or all_rows=true to drop the whole table")
         with LOCK:
             con = self._db()
-            if con.execute("select 1 from rtable where ns = ? and tbl = ?", (self.agent, t)).fetchone() is None:
-                con.close()
-                raise ValueError(f"no table {t!r}")
-            if all_rows:
-                n = con.execute("delete from record where ns = ? and tbl = ?", (self.agent, t)).rowcount
-                con.execute("delete from rtable where ns = ? and tbl = ?", (self.agent, t))
-            else:
-                if not isinstance(where, dict):
-                    con.close()
-                    raise ValueError("where is an object")
-                rows = con.execute("select id, data from record where ns = ? and tbl = ?", (self.agent, t)).fetchall()
-                try:
+            try:
+                if con.execute("select 1 from rtable where ns = ? and tbl = ?", (self.agent, t)).fetchone() is None:
+                    raise ValueError(f"no table {t!r}")
+                if all_rows:
+                    n = con.execute("delete from record where ns = ? and tbl = ?", (self.agent, t)).rowcount
+                    con.execute("delete from rtable where ns = ? and tbl = ?", (self.agent, t))
+                else:
+                    if not isinstance(where, dict):
+                        raise ValueError("where is an object")
+                    rows = con.execute("select id, data from record where ns = ? and tbl = ?", (self.agent, t)).fetchall()
                     ids = [rid for rid, d in rows if self._match({**json.loads(d), "_id": rid}, where)]
-                except ValueError:
-                    con.close()
-                    raise
-                con.executemany("delete from record where id = ?", [(i,) for i in ids])
-                n = len(ids)
-            left = con.execute("select count(*) from record where ns = ? and tbl = ?", (self.agent, t)).fetchone()[0]
-            con.commit(); con.close()
+                    con.executemany("delete from record where id = ?", [(i,) for i in ids])
+                    n = len(ids)
+                left = con.execute("select count(*) from record where ns = ? and tbl = ?", (self.agent, t)).fetchone()[0]
+                con.commit()
+            except BaseException:
+                con.rollback()
+                raise
+            finally:
+                con.close()
         return {"table": t, "removed": n, "rows": left, "dropped": bool(all_rows)}
 
     def fact_current(self, key: str) -> dict:

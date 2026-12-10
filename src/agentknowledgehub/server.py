@@ -235,7 +235,7 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
     def table_query(table: str, where: dict | None = None, sort: str | None = None, desc: bool = False,
                     limit: int = 50, offset: int = 0) -> dict:
         """Rows of one of your tables. where holds conditions that must all match: {"target": "KRAS"} (equal;
-        text ignores case, "2" equals 2), or {"phase": {">=": 2}} with operators = != < <= > >= contains in.
+        text ignores case; plain decimal text equals the number, "2" equals 2, but "007" and "1.10" are text), or {"phase": {">=": 2}} with operators = != < <= > >= contains in.
         sort names a column (desc=true for largest first). Returns total matches and at most limit rows (max
         200), each with its _id; `more` says how to get the next ones."""
         with refusals():

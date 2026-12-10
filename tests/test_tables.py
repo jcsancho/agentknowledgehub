@@ -133,7 +133,7 @@ def test_review_edge_cases(svc, tmp_path):
     assert back["table_rows"] == 3
     nb = MemoryService(tmp_path / "new", "radar")
     assert nb.table_query("notes")["rows"][0]["note"] == "line one\u2028line two"
-    assert nb.table_add("ids", [{"id": "2.0", "x": "d"}])["replaced"] == 1                 # same key form after restore
+    assert nb.table_add("ids", [{"id": "2", "x": "d"}])["replaced"] == 1                   # same key form after restore
 
 
 def test_long_ids_and_numberlike_text_stay_distinct(svc):
@@ -151,3 +151,17 @@ def test_long_ids_and_numberlike_text_stay_distinct(svc):
 
 def names_v(r):
     return [x["v"] for x in r["rows"]]
+
+
+def test_round3_keys_bools_and_long_digits(svc):
+    svc.table_add("h", [{"id": 1, "v": "num"}, {"id": "#1", "v": "text"}, {"id": "007"}, {"id": 7},
+                        {"id": "1.10"}, {"id": "1.1"}], key="id")
+    assert svc.table_query("h")["total"] == 6
+    svc.table_add("f", [{"f": 1}, {"f": True}, {"f": 0}, {"f": False}])
+    assert svc.table_remove("f", {"f": True})["removed"] == 1
+    long = "1" * 5000
+    svc.table_add("l", [{"id": long}], key="id")                                    # a word, not a number
+    assert svc.table_query("l", {"id": long}, sort="id")["total"] == 1
+    with pytest.raises(ValueError):
+        svc.table_add("l", [{"id": "x", "bad": [1]}])
+    assert svc.table_add("l", [{"id": "y"}])["rows"] == 2                              # the database is not left locked
