@@ -212,7 +212,7 @@ def _read_tables(f: Path) -> dict:
     out = {"tables": {}, "rows": []}
     if not f.is_file():
         return out
-    for n, line in enumerate(f.read_text().splitlines(), 1):
+    for n, line in enumerate(f.read_text().split("\n"), 1):      # not splitlines: U+2028 may sit inside a value
         if not line.strip():
             continue
         try:
@@ -244,7 +244,7 @@ def _read_facts(f: Path) -> list[dict]:
     rows = []
     if not f.is_file():
         return rows
-    for i, line in enumerate(f.read_text().splitlines(), 1):
+    for i, line in enumerate(f.read_text().split("\n"), 1):
         if not line.strip():
             continue
         try:
@@ -336,7 +336,7 @@ def import_wiki(root: Path, agent: str, source: str, replace: bool = False) -> d
         for t, k in tables["tables"].items():
             con.execute("insert into rtable(ns, tbl, key, created) values (?,?,?,?)", (agent, t, k, now))
         for t, r in tables["rows"]:
-            k = str(r[tables["tables"][t]]).strip().casefold() if tables["tables"][t] else None
+            k = MemoryService._row_key(r[tables["tables"][t]]) if tables["tables"][t] else None
             con.execute("insert into record(ns, tbl, k, data, updated) values (?,?,?,?,?)",
                         (agent, t, k, json.dumps(r, ensure_ascii=False, sort_keys=True), now))
         for d in facts:
@@ -420,7 +420,7 @@ def wiki_delete(root: Path, agent: str, yes: bool = False) -> dict:
     what = (f"the link to {p.resolve()} (the folder itself is kept)" if linked
             else f"{p} ({pages} pages) to {root / '.trash'}")
     if not yes:
-        raise SystemExit(f"this removes wiki {agent!r}: {what}, plus its search index, facts, rules and cached "
+        raise SystemExit(f"this removes wiki {agent!r}: {what}, plus its search index, facts, rules, tables and cached "
                          "answers. Run again with --yes to do it")
     idx = root / ".index"
     for name, tables in (("memservice.db", ("fact", "rule", "search_cache", "asked", "persona_proposal", "record", "rtable")),

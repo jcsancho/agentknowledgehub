@@ -35,6 +35,7 @@ import calendar
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -941,12 +942,17 @@ class MemoryService:
         """A number, or a string that reads as one ("2", "1.5"); else None. Bools are not numbers."""
         if isinstance(v, bool) or v is None:
             return None
-        if isinstance(v, (int, float)):
-            return float(v)
         try:
-            return float(str(v).strip().replace(",", ""))
-        except ValueError:
+            n = float(v) if isinstance(v, (int, float)) else float(str(v).strip().replace(",", ""))
+        except (ValueError, OverflowError):
             return None
+        return n if math.isfinite(n) else None          # "NaN" and "inf" are words (NAN is a gene name)
+
+    @classmethod
+    def _row_key(cls, v) -> str:
+        """The stored form of a key value, matching how queries compare: 2, 2.0 and "2" are one key."""
+        n = cls._num(v)
+        return f"#{n!r}" if n is not None else str(v).strip().casefold()
 
     def _table_name(self, table: str) -> str:
         t = (table or "").strip()
@@ -964,7 +970,12 @@ class MemoryService:
         for r in rows:
             if not isinstance(r, dict) or not r or len(r) > TABLE_MAX_COLS:
                 raise ValueError(f"each row is an object with 1 to {TABLE_MAX_COLS} columns")
+            r = {c: v for c, v in r.items() if c != "_id"}   # the row id is the table's own; a queried row re-adds cleanly
+            if not r:
+                raise ValueError("a row needs at least one column besides _id")
             for c, v in r.items():
+                if isinstance(v, float) and not math.isfinite(v) or isinstance(v, int) and abs(v) > 2 ** 63:
+                    raise ValueError(f"column {c!r}: numbers must be finite and fit in 64 bits")
                 if not isinstance(c, str) or not COLUMN_RE.fullmatch(c):
                     raise ValueError(f"bad column name {c!r}: letters, digits, space, '_', '.', '-' (up to 64)")
                 if not (v is None or isinstance(v, (str, int, float, bool))):
@@ -996,7 +1007,7 @@ class MemoryService:
                     if v is None or isinstance(v, bool) or str(v).strip() == "":
                         con.close()
                         raise ValueError(f"every row needs a value in key column {tkey!r}; nothing was added")
-                    k = str(v).strip().casefold()
+                    k = self._row_key(v)
                     if con.execute("delete from record where ns = ? and tbl = ? and k = ?", (self.agent, t, k)).rowcount:
                         replaced += 1
                         added -= 1
@@ -1010,6 +1021,8 @@ class MemoryService:
     def _match(self, row: dict, where: dict) -> bool:
         for col, cond in where.items():
             ops = cond if isinstance(cond, dict) else {"=": cond}
+            if not ops:
+                raise ValueError(f"the condition for {col!r} is empty; give an operator, e.g. {{\"=\": 2}}")
             have = row.get(col)
             for op, want in ops.items():
                 if op not in TABLE_OPS:

@@ -108,3 +108,29 @@ def test_backup_restore_and_delete(svc, tmp_path):
     con = MemoryService(tmp_path / "new", "other")._db()
     assert con.execute("select count(*) from record where ns = 'radar'").fetchone()[0] == 0
     con.close()
+
+
+def test_review_edge_cases(svc, tmp_path):
+    svc.table_add("genes", [{"name": "NAN", "n": 1}, {"name": "INF", "n": 2}], key="name")
+    assert names(svc.table_query("genes", {"name": "nan"})) == ["NAN"]                   # words, not numbers
+    with pytest.raises(ValueError, match="empty"):
+        svc.table_remove("genes", {"n": {}})
+    assert svc.table_query("genes")["total"] == 2
+    row = svc.table_query("genes", {"name": "NAN"})["rows"][0]
+    svc.table_add("genes", [{**row, "n": 5}])                                              # re-add a queried row
+    fresh = svc.table_query("genes", {"name": "NAN"})["rows"][0]
+    assert fresh["n"] == 5 and svc.table_remove("genes", {"_id": fresh["_id"]})["removed"] == 1
+    for bad in ([{"v": 10 ** 400}], [{"v": float("inf")}], [{"_id": 3}]):
+        with pytest.raises(ValueError):
+            svc.table_add("genes", bad)
+    svc.table_add("ids", [{"id": 2, "x": "a"}], key="id")
+    r = svc.table_add("ids", [{"id": 2.0, "x": "b"}, {"id": "2", "x": "c"}])
+    assert (r["replaced"], r["rows"]) == (2, 1)
+    svc.table_add("notes", [{"name": "x", "note": "line one\u2028line two"}], key="name")
+    out = tmp_path / "out"
+    export_wiki(tmp_path / "mem", "radar", out, full=True)
+    back = import_wiki(tmp_path / "new", "radar", str(out))
+    assert back["table_rows"] == 3
+    nb = MemoryService(tmp_path / "new", "radar")
+    assert nb.table_query("notes")["rows"][0]["note"] == "line one\u2028line two"
+    assert nb.table_add("ids", [{"id": "2.0", "x": "d"}])["replaced"] == 1                 # same key form after restore
