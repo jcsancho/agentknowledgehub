@@ -373,5 +373,16 @@ def test_full_export_keeps_every_other_file(tmp_path):
     assert not (tmp_path / "out-a" / "files" / "wiki" / "chart.png").exists()
     import_wiki(tmp_path / "mem3", "a", str(tmp_path / "out-a"))
     assert not (tmp_path / "mem3" / "a" / "wiki" / "chart.png").exists()
+    (v / "SOUL.md").write_text("my own file\n")                        # the wiki's own SOUL.md, not the agent's
+    (root / ".persona" / "agents" / "a" / "SOUL.md").write_text("# a\nMission: test\n")
+    export_wiki(root, "a", tmp_path / "out-s", full=True)
+    import_wiki(tmp_path / "mem4", "a", str(tmp_path / "out-s"))
+    assert (tmp_path / "mem4" / "a" / "SOUL.md").read_text() == "my own file\n"
+    assert "Mission: test" in (tmp_path / "mem4" / ".persona" / "agents" / "a" / "SOUL.md").read_text()
+    evil = tmp_path / "evil"; evil.mkdir(); (evil / MANIFEST).write_text(json.dumps({"format": 1}))
+    secret = tmp_path / "secret"; secret.mkdir(); (secret / "private.txt").write_text("x")
+    (evil / "files").symlink_to(secret)
+    import_wiki(tmp_path / "mem5", "e", str(evil))
+    assert not (tmp_path / "mem5" / "e" / "private.txt").exists()
     share = export_wiki(root, "a", tmp_path / "share")                  # a share stays pages only
     assert not (tmp_path / "share" / "files").exists() and "files" not in share

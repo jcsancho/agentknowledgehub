@@ -33,6 +33,7 @@ MANIFEST = "agentknowledgehub-export.json"
 FORMAT = 1
 OWNED = ("wiki", "raw", "files", "CLAUDE.md", "index.md", "log.md", "facts.jsonl", "SOUL.md", MANIFEST)  # what export writes
 FIRST_EXPORT_OK = {"readme.md", "license"}      # a fresh GitHub repo may hold these; anything else is refused
+PERSONA_SOUL = ".persona-SOUL.md"              # an imported agent soul, until it is moved to .persona/
 FACT_KEYS = ("key", "value", "as_of", "valid_to", "support", "evidence", "created")
 
 
@@ -47,6 +48,8 @@ def _copy_other_files(root: Path, agent: str, dst: Path, covered: set, raw: Path
                                                              for i in range(len(rel.parts))):
             continue
         if not p.is_file() or p.resolve() in covered or (raw.is_dir() and raw.resolve() in p.resolve().parents):
+            continue
+        if rel == Path(MANIFEST):                       # an imported wiki's old manifest; the export writes its own
             continue
         to = Path("wiki") / p.relative_to(pages) if pages.resolve() in p.resolve().parents else rel
         (dst / to).parent.mkdir(parents=True, exist_ok=True)
@@ -242,13 +245,14 @@ def import_wiki(root: Path, agent: str, source: str, replace: bool = False) -> d
         if stage.exists():
             shutil.rmtree(stage)
         stage.mkdir()
-        pages = _copy_tree(src / "wiki", stage / "wiki") if (src / "wiki").is_dir() else 0
-        sources = _copy_tree(src / "raw", stage / "raw") if (src / "raw").is_dir() else 0
-        if (src / "files").is_dir():                # a backup's other files, at their places in the wiki
+        real = lambda d: d.is_dir() and not d.is_symlink()      # a linked folder in an export is never followed
+        pages = _copy_tree(src / "wiki", stage / "wiki") if real(src / "wiki") else 0
+        sources = _copy_tree(src / "raw", stage / "raw") if real(src / "raw") else 0
+        if real(src / "files"):                     # a backup's other files, at their places in the wiki
             _copy_tree(src / "files", stage)
         for name in ("CLAUDE.md", "index.md", "log.md", "SOUL.md", MANIFEST):
-            if _regular(src / name):
-                shutil.copyfile(src / name, stage / name)
+            if _regular(src / name):                # the agent's soul waits under a dot-name: the wiki may have its own SOUL.md
+                shutil.copyfile(src / name, stage / (PERSONA_SOUL if name == "SOUL.md" else name))
         (stage / "wiki").mkdir(exist_ok=True)
         if dest.exists():
             shutil.rmtree(dest)
@@ -256,10 +260,10 @@ def import_wiki(root: Path, agent: str, source: str, replace: bool = False) -> d
 
     soul = root / ".persona" / "agents" / agent / "SOUL.md"
     from .init import AGENT_SOUL
-    if _regular(dest / "SOUL.md") and (not soul.exists() or soul.read_text() == AGENT_SOUL.format(agent=agent)):
+    if _regular(dest / PERSONA_SOUL) and (not soul.exists() or soul.read_text() == AGENT_SOUL.format(agent=agent)):
         # a backup brings the agent's soul file back (over the untouched template only)
         soul.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(dest / "SOUL.md", soul)
+        shutil.move(dest / PERSONA_SOUL, soul)
     lf = root / "layout.json"                       # an import always uses the wiki/ layout
     if lf.is_file():
         conf = json.loads(lf.read_text())
