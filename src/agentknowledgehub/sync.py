@@ -277,8 +277,10 @@ def setup(root: Path, every: str | None = None, push: bool = False, pull_from: t
     save_settings(root, s)
     r = run(root, index=index)
     if r.get("skipped"):
-        raise SystemExit(r["skipped"] + "; try again in a minute")
-    mine = [e for e in r.get("errors", []) if (pull_from and e.startswith(f"pull {pull_from[1]}:"))
+        save_settings(root, before)
+        raise SystemExit(r["skipped"] + "; nothing was saved, try again in a minute")
+    started = bool(pull_from) and pull_from[1] in (r.get("pulls") or {})    # some copies came in: keep it
+    mine = [e for e in r.get("errors", []) if (pull_from and not started and e.startswith(f"pull {pull_from[1]}:"))
             or (push and e.split(":")[0] in ("backup", "share"))]
     if mine:                                        # what this command added is taken back
         save_settings(root, before)

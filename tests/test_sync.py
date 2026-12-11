@@ -416,3 +416,33 @@ def test_install_checks_the_interval_before_moving_anything(tmp_path):
     with pytest.raises(SystemExit, match="bad interval"):
         main(["install", "--root", str(tmp_path / "mem"), "--agents-dir", str(agents), "--yes", "--every", "1m"])
     assert (agents / "a" / "a-wiki").is_dir() and not (agents / "a" / "a-wiki").is_symlink()
+
+
+def test_a_new_pull_with_one_failed_copy_is_kept_and_retried(home, other, bare, monkeypatch, capsys):
+    monkeypatch.setattr(sync.sys, "platform", "darwin")
+    ensure_root(home, "second")
+    share_all(home, repo=str(bare))
+    real = share_mod.import_wiki
+
+    def half(root, agent, source, replace=False):
+        if agent == "a-second":
+            raise OSError("disk full")
+        return real(root, agent, source, replace)
+    monkeypatch.setattr(share_mod, "import_wiki", half)
+    main(["sync", f"file://{bare}", "--prefix", "a-", "--root", str(other), "--no-index"])
+    out = capsys.readouterr().out
+    assert "disk full" in out and "timer set" in out and "a-" in sync.load_settings(other)["pulls"]
+
+
+def test_status_tells_backup_and_sharing_apart(home, capsys):
+    sync.save_settings(home, {"every": "1h", "push": {"backup": False}})
+    main(["sync", "--status", "--root", str(home)])
+    out = capsys.readouterr().out
+    assert "your backup: off" in out and "sharing your wikis: on" in out
+
+
+def test_a_busy_lock_saves_nothing(other, tmp_path, monkeypatch):
+    monkeypatch.setattr(sync, "run", lambda root, index=True: {"skipped": "an earlier sync is still running"})
+    with pytest.raises(SystemExit, match="nothing was saved"):
+        sync.setup(other, "1h", pull_from=(str(tmp_path / "x"), "x-"))
+    assert sync.load_settings(other) == {}

@@ -189,7 +189,10 @@ def _sync(a):
             print("sync is off. Get someone's shared wikis with: agentknowledgehub sync <their GitHub name>; "
                   "back up and share your own with: agentknowledgehub sync --every 15m")
             return
-        print(f"every {s.get('every')}; your backup + share: {'on' if s.get('push') else 'off'}")
+        p = s.get("push")
+        backup = bool(p) and (not isinstance(p, dict) or p.get("backup", True))
+        print(f"every {s.get('every')}; your backup: {'on' if backup else 'off'}; sharing your wikis: "
+              f"{'on' if p else 'off'}")
         for prefix, p in sync.pulls(s).items():
             print(f"pulling {p['from']} as {prefix}<wiki>")
         print(f"timer: {sync.plist_path() if sync.plist_path().exists() else 'not set'}")
@@ -218,7 +221,7 @@ def _sync(a):
                    index=not a.no_index, timer=not a.no_timer)
     _print_sync(r)
     for w in r.get("warnings", []):
-        print("warning (from an earlier setting): " + w)
+        print("warning (the timer tries again): " + w)
     _print_timer(r, root)
     if a.who:
         print("the copies are read-only; restart your agents, then they search them with memory_search scope=\"all\"")
@@ -245,7 +248,9 @@ def _install(a):
         print(f"  {r['agent']:<28} {say.get(r['action']) or 'skip: ' + r['why']}")
     todo = [r for r in rows if r["action"] != "skip"]
     if todo and not a.no_github:
-        print(f"  then: back up and share to GitHub every {a.every or 'time sync runs (default 15m)'}: private repos "
+        from .sync import load_settings
+        every = a.every or load_settings(root).get("every") or "15m"
+        print(f"  then: back up and share to GitHub every {every}: private repos "
               "knowledge-backup (everything, private pages too) and knowledge-share (your wikis without private "
               "pages), if `gh` is logged in; --no-github skips this")
     if not todo or a.dry_run:
