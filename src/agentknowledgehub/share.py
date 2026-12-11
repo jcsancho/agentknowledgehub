@@ -675,8 +675,23 @@ SHARE_MANIFEST = "agentknowledgehub-share.json"
 
 
 def own_wikis(root: Path) -> list[str]:
-    """Wikis made here: not imported from someone else (an imported wiki is never passed on)."""
-    return [r["name"] for r in wiki_list(root) if not r["kind"].startswith("imported")]
+    """Your wikis: made here or restored from your own full backup. A wiki imported from someone else's share
+    (or pulled by sync) is never passed on."""
+    root = Path(root).expanduser()
+    out = []
+    for r in wiki_list(root):
+        p = root / r["name"]
+        if (p / ".sync-from").exists():
+            continue
+        if not p.is_symlink() and (p / MANIFEST).is_file():
+            try:
+                full = json.loads((p / MANIFEST).read_text()).get("private_included") is True
+            except (OSError, ValueError, AttributeError):
+                full = False
+            if not full:
+                continue
+        out.append(r["name"])
+    return out
 
 
 def export_shared(root: Path, out: Path) -> dict:

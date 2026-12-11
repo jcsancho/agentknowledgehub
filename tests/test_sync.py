@@ -101,7 +101,7 @@ def test_pull_never_touches_a_wiki_it_did_not_make(home, other, bare):
     (v / "wiki" / "keep.md").write_text("# Keep\n\nhers\n")
     share_all(home, repo=str(bare))
     r = sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)
-    assert r["created"] == [] and r["skipped"] and "not made by sync" in r["skipped"][0]
+    assert r["created"] == [] and r["skipped"] and "not made by this sync" in r["skipped"][0]
     assert (v / "wiki" / "keep.md").read_text() == "# Keep\n\nhers\n"
     acl = other / ".index" / "acl.json"
     assert not acl.exists() or "jose-me" not in json.loads(acl.read_text())
@@ -176,3 +176,72 @@ def test_run_skips_when_another_run_holds_the_lock(home):
     with open(home / ".index" / "sync.lock", "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         assert "still running" in sync.run(home)["skipped"]
+
+
+def test_failed_update_is_retried_even_after_more_upstream_changes(home, other, bare, monkeypatch):
+    ensure_root(home, "second")
+    share_all(home, repo=str(bare))
+    sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)
+    (home / "me" / "wiki" / "notes" / "heron.md").write_text("# Heron\n\nv2\n")
+    share_all(home, repo=str(bare))
+    real = share_mod.import_wiki
+
+    def boom(root, agent, source, replace=False):
+        raise SystemExit("boom")
+    monkeypatch.setattr(share_mod, "import_wiki", boom)
+    assert sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)["skipped"]
+    monkeypatch.setattr(share_mod, "import_wiki", real)
+    (home / "second" / "wiki" / "x.md").write_text("# X\n\nnew\n")
+    share_all(home, repo=str(bare))
+    r = sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)
+    assert sorted(r["updated"]) == ["jose-me", "jose-second"]
+    assert "v2" in (other / "jose-me" / "wiki" / "notes" / "heron.md").read_text()
+
+
+def test_invalid_acl_stops_before_anything_is_pulled(home, other, bare):
+    share_all(home, repo=str(bare))
+    (other / ".index").mkdir(exist_ok=True)
+    (other / ".index" / "acl.json").write_text("{bad")
+    with pytest.raises(SystemExit, match="acl.json"):
+        sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)
+    assert not (other / "jose-me").exists()
+    (other / ".index" / "acl.json").write_text("{}")
+    assert sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)["created"] == ["jose-me"]
+    assert json.loads((other / ".index" / "acl.json").read_text())["jose-me"] == {"read": ["*"]}
+
+
+def test_a_new_source_with_the_same_prefix_is_fetched(home, other, bare, tmp_path):
+    share_all(home, repo=str(bare))
+    sync.pull(other, f"file://{bare}", "j-", ["*"], index=False)
+    root2 = tmp_path / "bob"
+    ensure_root(root2, "bobwiki")
+    bare2 = tmp_path / "b2.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare2)], check=True)
+    share_all(root2, repo=str(bare2))
+    r = sync.pull(other, f"file://{bare2}", "j-", ["*"], index=False)
+    assert r["created"] == ["j-bobwiki"] and (other / "j-me").is_dir()   # the old copy is kept, not replaced
+
+
+def test_a_wiki_imported_by_hand_is_never_replaced(home, other, bare, tmp_path):
+    export_wiki(home, "me", tmp_path / "exp")
+    import_wiki(other, "jose-me", str(tmp_path / "exp"))
+    (other / "jose-me" / "wiki" / "local.md").write_text("# Local\n\nmine\n")
+    share_all(home, repo=str(bare))
+    r = sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)
+    assert r["skipped"] and (other / "jose-me" / "wiki" / "local.md").is_file()
+
+
+def test_wikis_restored_from_your_backup_are_shared_but_pulled_ones_are_not(home, other, bare, tmp_path):
+    out = tmp_path / "bk"
+    share_mod.export_all(home, out)
+    new = tmp_path / "new"
+    share_mod.import_all(new, str(out))
+    assert share_mod.own_wikis(new) == ["me"]
+    share_all(home, repo=str(bare))
+    sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)
+    assert share_mod.own_wikis(other) == ["alyssa"]
+
+
+def test_cli_options_without_every_are_refused(other, bare):
+    with pytest.raises(SystemExit, match="--every"):
+        main(["sync", "--root", str(other), "--from", f"file://{bare}", "--prefix", "j-"])

@@ -70,46 +70,51 @@ def load_state(root: Path) -> dict:
 
 
 # ---------- pull ----------
+MARK = ".sync-from"                                 # in each copy sync made: the repo it came from
+
+
 def _pull_folder(root: Path, prefix: str) -> Path:
-    return repos_dir(root) / f"{prefix.strip('-_') or 'shared'}-pull"
+    return repos_dir(root) / f"pull-{prefix}"
 
 
 def _head(folder: Path) -> str:
     return _git(folder, "rev-parse", "HEAD").stdout.strip()
 
 
-def _grant(root: Path, names: list[str], readers: list[str]):
-    """Let readers read the new wikis: an acl.json entry only for names that have none."""
-    if not names or not readers:
-        return
+def _read_acl(root: Path) -> dict:
     p = _idx(root) / "acl.json"
     try:
         acl = json.loads(p.read_text()) if p.exists() else {}
-    except ValueError:
-        raise SystemExit(f"{p} is not valid JSON: fix it, then run sync again") from None
+    except (OSError, ValueError):
+        acl = None
     if not isinstance(acl, dict):
-        raise SystemExit(f"{p} is not a JSON object: fix it, then run sync again")
-    added = [n for n in names if n not in acl]
-    for n in added:
-        acl[n] = {"read": list(readers)}
-    if added:
-        _write_json(p, acl)
+        raise SystemExit(f"{p} is not a valid JSON object: fix it, then run sync again (nothing was pulled)")
+    return acl
+
+
+def _made_by_sync(dest: Path, source: str) -> bool:
+    try:
+        return (dest / MARK).read_text().strip() == source
+    except OSError:
+        return False
 
 
 def pull(root: Path, source: str, prefix: str, readers: list[str] | None = None, index: bool = True) -> dict:
-    """Fetch a shared repo (made by share_all) and update the wikis that changed as <prefix><wiki>."""
+    """Fetch a shared repo (made by share_all) and update the wikis that changed as <prefix><wiki>. Only copies
+    this sync made from this source are ever replaced; a new copy gets an acl.json read entry if it has none."""
     from .server import check_agent
     from .share import import_wiki
     root = Path(root).expanduser()
+    src = source if _is_url(source) else str(Path(source).expanduser().resolve())
+    acl = _read_acl(root)                           # checked before anything changes
     folder = _pull_folder(root, prefix)
-    old = ""
+    if (folder / ".git").exists() and _git(folder, "remote", "get-url", "origin", check=False).stdout.strip() != src:
+        shutil.rmtree(folder)                       # another repo now: start again from a fresh clone
     if (folder / ".git").exists():
-        old = _head(folder)
         _git(folder, "fetch", "-q", "--depth", "1", "origin")
         _git(folder, "reset", "-q", "--hard", "FETCH_HEAD")
     else:
         folder.parent.mkdir(parents=True, exist_ok=True)
-        src = source if _is_url(source) else str(Path(source).expanduser().resolve())
         r = subprocess.run(["git", "clone", "-q", "--depth", "1", "--", src, str(folder)], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit(f"git clone failed: {r.stderr.strip()}")
@@ -120,13 +125,14 @@ def pull(root: Path, source: str, prefix: str, readers: list[str] | None = None,
     except (OSError, ValueError, KeyError, TypeError, AssertionError):
         raise SystemExit(f"{source} is not a shared repo of all wikis (no readable {SHARE_MANIFEST})") from None
 
-    state = load_state(root).get("pull", {})
-    if old and old != new:
-        diff = _git(folder, "diff", "--name-only", old, new, check=False)
-        changed = {p.split("/")[1] for p in diff.stdout.split() if p.startswith("wikis/") and p.count("/") >= 2} \
-            if diff.returncode == 0 else set(agents)       # shallow history lost the old commit: redo all
-    elif old and state.get("head") == new:
+    done = (load_state(root).get("pulls") or {}).get(prefix) or {}
+    last = done.get("head") if done.get("from") == src else None   # the last commit fully brought in
+    if last == new:
         changed = set()
+    elif last:
+        diff = _git(folder, "diff", "--name-only", last, new, check=False)
+        changed = {p.split("/")[1] for p in diff.stdout.split() if p.startswith("wikis/") and p.count("/") >= 2} \
+            if diff.returncode == 0 else set(agents)       # that commit is gone from the shallow clone: redo all
     else:
         changed = set(agents)
 
@@ -141,17 +147,9 @@ def pull(root: Path, source: str, prefix: str, readers: list[str] | None = None,
         except Exception as e:                      # a name this machine can't use
             skipped.append(f"{name}: {e}")
             continue
-        if dest.is_symlink() or (dest.exists() and not (dest / MANIFEST).is_file()):
-            skipped.append(f"{name}: a wiki of this name already exists here and was not made by sync")
+        if dest.is_symlink() or (dest.exists() and not _made_by_sync(dest, src)):
+            skipped.append(f"{name}: a wiki of this name already exists here and was not made by this sync")
             continue
-        if (dest / MANIFEST).is_file():
-            try:
-                came_from = json.loads((dest / MANIFEST).read_text()).get("agent")
-            except (OSError, ValueError, AttributeError):
-                came_from = None
-            if came_from != a:
-                skipped.append(f"{name}: already imported from another wiki ({came_from!r})")
-                continue
         was_there = dest.exists()
         try:
             import_wiki(root, name, str(folder / "wikis" / a), replace=True)
@@ -159,18 +157,24 @@ def pull(root: Path, source: str, prefix: str, readers: list[str] | None = None,
             skipped.append(f"{name}: {e}")
             retry = True                            # not recorded as done: the next run tries again
             continue
+        (dest / MARK).write_text(src + "\n")
         (updated if was_there else created).append(name)
-    _grant(root, created, readers or [])
+    added = [n for n in created if n not in acl] if readers else []
+    if added:
+        acl = _read_acl(root)
+        for n in added:
+            acl.setdefault(n, {"read": list(readers)})
+        _write_json(_idx(root) / "acl.json", acl)
     if index:
         from .fleet import FleetMemory
         for name in updated + created:
             FleetMemory(root, name).index(name).build(background=False)
     if not retry:
         st = load_state(root)
-        st["pull"] = {"head": new}
+        st.setdefault("pulls", {})[prefix] = {"from": src, "head": new}
         _write_json(_idx(root) / "sync-state.json", st)
     gone = sorted(p.name for p in root.iterdir() if p.is_dir() and p.name.startswith(prefix)
-                  and (p / MANIFEST).is_file() and p.name[len(prefix):] not in agents) if prefix else []
+                  and _made_by_sync(p, src) and p.name[len(prefix):] not in agents)
     return {"head": new, "created": created, "updated": updated, "skipped": skipped, "gone_upstream": gone}
 
 
@@ -257,7 +261,8 @@ def install_timer(root: Path, seconds: int) -> Path:
 
 def remove_timer() -> bool:
     p = plist_path()
-    _launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")
+    if sys.platform == "darwin":
+        _launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")
     if p.exists():
         p.unlink()
         return True

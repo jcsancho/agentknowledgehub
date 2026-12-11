@@ -142,6 +142,8 @@ def _sync(a):
         sync.save_settings(root, {})
         print("sync stopped" if removed else "no timer was set; sync settings cleared")
         return
+    if not a.every and (a.source or a.prefix or a.users or a.no_timer or a.backup_repo or a.share_repo):
+        raise SystemExit("add --every (e.g. --every 15m) to start sync; see sync --status for the current settings")
     if a.status or not a.every:
         s, st = sync.load_settings(root), sync.load_state(root)
         if not s:
