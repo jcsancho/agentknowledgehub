@@ -256,7 +256,7 @@ agentknowledgehub list                                   # every wiki: pages, ow
 agentknowledgehub delete --agent old --yes               # moves it to ~/.agentknowledgehub/.trash
 agentknowledgehub backup                                 # everything, to one private GitHub repo
 agentknowledgehub import <backup URL>                    # restore everything on a new machine
-agentknowledgehub share --with bob                      # all your wikis without private pages, bob invited read-only
+agentknowledgehub share --with bob                      # all your wikis without private pages, bob invited
 agentknowledgehub sync alice                             # get what alice shared with you, as alice-<wiki>, kept up to date
 agentknowledgehub sync --every 1h                        # back up and share your own wikis every hour
 agentknowledgehub share --agent research --with bob      # one wiki in its own repo
@@ -283,7 +283,7 @@ tokens are never backed up: make new ones with `agentknowledgehub tokens`. `back
 `X-knowledge-backup`; restore it with `import <URL> --agent X`.
 
 **Share one wiki.** `share --agent X` pushes that wiki to its own private repo, `<agent>-knowledge`, and `--with`
-invites GitHub users with read-only access. Your friend adds it next to their own wikis:
+invites GitHub users. Your friend adds it next to their own wikis:
 
 ```
 agentknowledgehub import https://github.com/<you>/research-knowledge --agent alice-research
@@ -297,9 +297,12 @@ To update, run `share` again; your friend runs the same `import` with `--replace
 
 ```
 agentknowledgehub sync --every 15m        # you, once (install does this): backup + share every 15 minutes
-agentknowledgehub share --with bob        # you: invite bob (GitHub name) to your knowledge-share repo, read-only
+agentknowledgehub share --with bob        # you: invite bob (GitHub name) to your knowledge-share repo
 agentknowledgehub sync <your GitHub name> # bob, after accepting the invite on github.com
 ```
+
+GitHub gives read-only access only on an organization's repo: on a personal account an invited person can also
+push (sync only reads), and `share` says so. For read-only, use `--repo <org>/knowledge-share`.
 
 On your machine each run backs up the whole memory to `knowledge-backup` and pushes all your own wikis, without
 private pages, to one private repo, `knowledge-share`. Wikis you got from someone else are never passed on. On

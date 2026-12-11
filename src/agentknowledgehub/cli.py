@@ -136,8 +136,11 @@ def _share(a):
               + ("" if r["committed"] else " (no changes since last time)"))
         print(f"left out {r['left_out']} private or superseded pages; raw/ files are all included")
         if r.get("invited"):
-            print(f"invited (read-only): {', '.join(r['invited'])}; they accept the invite on github.com, then run: "
-                  f"agentknowledgehub sync <your GitHub name>")
+            print(f"invited{'' if r.get('can_write') else ' (read-only)'}: {', '.join(r['invited'])}; they accept the "
+                  f"invite on github.com, then run: agentknowledgehub sync <your GitHub name>")
+            if r.get("can_write"):
+                print("note: GitHub gives no read-only access on a personal account's repo, so they can also push "
+                      "to it (sync only reads); for read-only, keep the repo in an organization (--repo org/name)")
         print("it updates on its own while sync runs (agentknowledgehub sync --status)" if s else
               "start keeping it updated with: agentknowledgehub sync --every 15m")
         return
@@ -145,7 +148,9 @@ def _share(a):
     _published(r, "share")
     print(f"left out {r['left_out']} private or superseded pages; check raw/ sources in {r['folder']}")
     if r.get("invited"):
-        print(f"invited (read-only): {', '.join(r['invited'])}; they accept the invite on GitHub")
+        print(f"invited{'' if r.get('can_write') else ' (read-only)'}: {', '.join(r['invited'])}; they accept the "
+              "invite on GitHub" + ("; they can also push (a personal account's repo has no read-only access)"
+                                    if r.get("can_write") else ""))
     print(f"they add it with: agentknowledgehub import {r['remote']} --agent <name>")
 
 

@@ -446,3 +446,20 @@ def test_a_busy_lock_saves_nothing(other, tmp_path, monkeypatch):
     with pytest.raises(SystemExit, match="nothing was saved"):
         sync.setup(other, "1h", pull_from=(str(tmp_path / "x"), "x-"))
     assert sync.load_settings(other) == {}
+
+
+def test_invite_on_a_personal_repo_falls_back_to_a_normal_invite(home, fake_gh, monkeypatch, capsys):
+    remotes, calls = fake_gh
+    inner = share_mod._gh
+
+    def gh(*args):
+        if args[0] == "api" and "permission=pull" in args:
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 1, "", "gh: Cannot assign alyssaaa11 permission of read "
+                                                            "(Validation Failed)")
+        return inner(*args)
+    monkeypatch.setattr(share_mod, "_gh", gh)
+    main(["share", "--root", str(home), "--with", "alyssaaa11"])
+    out = capsys.readouterr().out
+    assert "invited: alyssaaa11" in out and "can also push" in out
+    assert calls[-1] == ("api", "-X", "PUT", "repos/me/knowledge-share/collaborators/alyssaaa11")

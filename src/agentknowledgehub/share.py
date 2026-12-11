@@ -678,6 +678,10 @@ def _invite(r: dict, users: list[str] | None) -> dict:
             raise SystemExit(f"pushed, but {r['remote']} is not a GitHub repo: invite people there yourself")
         for u in users:
             g = _gh("api", "-X", "PUT", f"repos/{slug}/collaborators/{u}", "-f", "permission=pull")
+            if g.returncode and "Cannot assign" in (g.stderr + g.stdout):
+                # a repo of a personal account has no read-only access: collaborators can always write
+                g = _gh("api", "-X", "PUT", f"repos/{slug}/collaborators/{u}")
+                r["can_write"] = True
             if g.returncode:
                 raise SystemExit(f"could not invite {u}: {g.stderr.strip()}")
         r["invited"] = list(users)
