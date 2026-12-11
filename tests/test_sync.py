@@ -295,3 +295,32 @@ def test_cli_refuses_options_of_the_other_mode(other, args, msg):
     with pytest.raises(SystemExit, match=msg):
         main(["sync", "--root", str(other), *args])
     assert sync.load_settings(other) == {}
+
+
+def test_a_copy_that_fails_after_the_swap_or_in_indexing_is_retried(home, other, bare, monkeypatch):
+    from agentknowledgehub import fleet
+    from agentknowledgehub.service import MemoryService
+    share_all(home, repo=str(bare))
+    real_db = MemoryService._db
+
+    def locked(self):
+        if self.agent == "jose-me":
+            raise OSError("database is locked")
+        return real_db(self)
+    monkeypatch.setattr(MemoryService, "_db", locked)
+    r = sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)
+    assert r["failed"] and (other / "jose-me" / ".sync-from").is_file()
+    monkeypatch.setattr(MemoryService, "_db", real_db)
+
+    heron = home / "me" / "wiki" / "notes" / "heron.md"
+    heron.write_text("# Heron\n\nB\n")
+    share_all(home, repo=str(bare))
+    monkeypatch.setattr(fleet.Index, "build", lambda self, *a, **k: (_ for _ in ()).throw(OSError("model download failed")))
+    r = sync.pull(other, f"file://{bare}", "jose-", ["*"], index=True)
+    assert any("index" in m for m in r["failed"]) and not r["skipped"]
+    monkeypatch.undo()
+    heron.write_text("# Heron\n\nC\n")
+    share_all(home, repo=str(bare))
+    r = sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)
+    assert r["updated"] == ["jose-me"] and not r["failed"]
+    assert "C" in (other / "jose-me" / "wiki" / "notes" / "heron.md").read_text()

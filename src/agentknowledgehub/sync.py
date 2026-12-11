@@ -155,6 +155,8 @@ def pull(root: Path, source: str, prefix: str, readers: list[str] | None = None,
         try:
             import_wiki(root, name, str(folder / "wikis" / a), replace=True)
         except (SystemExit, Exception) as e:        # e.g. disk full: the next run tries this copy again
+            if dest.is_dir() and not dest.is_symlink():
+                (dest / MARK).write_text(src + "\n")   # failed after the swap: still this sync's copy
             failed.append((a, f"{name}: {e}"))
             continue
         (dest / MARK).write_text(src + "\n")
@@ -168,7 +170,10 @@ def pull(root: Path, source: str, prefix: str, readers: list[str] | None = None,
     if index:
         from .fleet import FleetMemory
         for name in updated + created:
-            FleetMemory(root, name).index(name).build(background=False)
+            try:
+                FleetMemory(root, name).index(name).build(background=False)
+            except Exception as e:                  # the pages are in; the next run tries again
+                failed.append((name[len(prefix):], f"{name}: index: {e}"))
     st = load_state(root)
     st.setdefault("pulls", {})[prefix] = {"from": src, "head": new, "retry": [a for a, _ in failed]}
     _write_json(_idx(root) / "sync-state.json", st)
