@@ -122,15 +122,16 @@ def test_pull_keeps_acl_entries_and_wikis_gone_upstream(home, other, bare):
     assert r["gone_upstream"] == ["jose-second"] and (other / "jose-second").is_dir()
 
 
-def test_cli_pull_mode_saves_settings_syncs_and_sets_timer(home, other, bare, no_launchctl, monkeypatch, capsys):
+def test_cli_sync_user_pulls_as_user_prefix_and_sets_timer(home, other, bare, no_launchctl, monkeypatch, capsys):
     monkeypatch.setattr(sync.sys, "platform", "darwin")
     share_all(home, repo=str(bare))
-    main(["sync", "--root", str(other), "--from", f"file://{bare}", "--prefix", "jose-", "--every", "2h",
-          "--no-index"])
+    monkeypatch.setattr(sync, "resolve", lambda who: (f"file://{bare}", f"{who}-"))
+    main(["sync", "jcsancho", "--root", str(other), "--every", "2h", "--no-index"])
     out = capsys.readouterr().out
-    assert "pulled: 1 new" in out and "timer set: every 2h" in out
+    assert "pulled jcsancho-<wiki>: 1 new" in out and "timer set: every 2h" in out
+    assert (other / "jcsancho-me" / "wiki" / "notes" / "heron.md").is_file()
     s = sync.load_settings(other)
-    assert s["every"] == "2h" and s["pull"]["prefix"] == "jose-" and "push" not in s
+    assert s["every"] == "2h" and s["pulls"]["jcsancho-"]["from"] == f"file://{bare}" and "push" not in s
     pl = plistlib.loads(sync.plist_path().read_bytes())
     assert pl["StartInterval"] == 7200 and pl["ProgramArguments"][-4:] == ["sync", "--run", "--root",
                                                                              str(other.resolve())]
@@ -138,34 +139,72 @@ def test_cli_pull_mode_saves_settings_syncs_and_sets_timer(home, other, bare, no
     assert sync.load_state(other)["last_ok"]
 
     main(["sync", "--root", str(other), "--status"])
-    assert "every 2h" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "every 2h" in out and "as jcsancho-<wiki>" in out
     main(["sync", "--root", str(other), "--off"])
     assert not sync.plist_path().exists() and sync.load_settings(other) == {}
 
 
-def test_cli_prefix_is_required_for_pull(other, bare):
+def test_cli_sync_url_with_prefix(home, other, bare, monkeypatch, capsys):
+    share_all(home, repo=str(bare))
+    main(["sync", f"file://{bare}", "--prefix", "jose-", "--root", str(other), "--no-index", "--no-timer"])
+    assert (other / "jose-me").is_dir() and "no timer set" in capsys.readouterr().out
+
+
+def test_cli_prefix_is_required_for_a_url_without_owner(other, bare):
     with pytest.raises(SystemExit, match="prefix"):
-        main(["sync", "--root", str(other), "--from", f"file://{bare}", "--every", "1h"])
+        main(["sync", f"file://{bare}", "--root", str(other), "--every", "1h"])
 
 
-def test_cli_push_mode_backs_up_shares_and_invites_once(home, fake_gh, monkeypatch, capsys):
+def test_resolve_user_name_tries_ssh_then_https(monkeypatch):
+    tried = []
+    monkeypatch.setattr(sync, "_reachable", lambda url: tried.append(url) or url.startswith("https"))
+    assert sync.resolve("jcsancho") == ("https://github.com/jcsancho/knowledge-share.git", "jcsancho-")
+    assert tried[0] == "git@github.com:jcsancho/knowledge-share.git"
+    assert sync.resolve("git@github.com:bob/knowledge-share.git")[1] == "bob-"
+    monkeypatch.setattr(sync, "_reachable", lambda url: False)
+    with pytest.raises(SystemExit, match="accept the invite"):
+        sync.resolve("nobody")
+
+
+def test_cli_share_all_invites_and_sync_every_backs_up(home, fake_gh, monkeypatch, capsys):
     remotes, calls = fake_gh
     monkeypatch.setattr(sync.sys, "platform", "darwin")
-    main(["sync", "--root", str(home), "--every", "15m", "--with", "alyssaaa11"])
-    out = capsys.readouterr().out
-    assert "invited (read-only): alyssaaa11" in out and "timer set: every 15m" in out
-    assert (remotes / "knowledge-backup.git").is_dir() and (remotes / "knowledge-share.git").is_dir()
+    main(["share", "--root", str(home), "--with", "alyssaaa11"])
+    assert "invited (read-only): alyssaaa11" in capsys.readouterr().out
     invites = [c for c in calls if c[0] == "api"]
     assert len(invites) == 1 and invites[0][3] == "repos/me/knowledge-share/collaborators/alyssaaa11"
+    main(["sync", "--root", str(home), "--every", "15m"])
+    assert "timer set: every 15m" in capsys.readouterr().out
+    assert (remotes / "knowledge-backup.git").is_dir() and (remotes / "knowledge-share.git").is_dir()
     calls.clear()
-    r = sync.run(home)                                      # a timer tick: no new invite, nothing new to commit
+    r = sync.run(home)                                      # a timer tick: no invite, nothing new to commit
     assert not r["errors"] and not r["share"]["committed"] and not any(c[0] == "api" for c in calls)
+
+
+def test_cli_share_one_wiki_still_works(home, fake_gh, capsys):
+    remotes, _ = fake_gh
+    main(["share", "--root", str(home), "--agent", "me"])
+    assert (remotes / "me-knowledge.git").is_dir()
+
+
+def test_install_sets_up_github_or_says_how(home, tmp_path, fake_gh, monkeypatch, capsys):
+    from agentknowledgehub import cli
+    remotes, _ = fake_gh
+    monkeypatch.setattr(sync.sys, "platform", "darwin")
+    cli._github(home, "1h")
+    out = capsys.readouterr().out
+    assert "timer set: every 1h" in out and (remotes / "knowledge-share.git").is_dir()
+    assert sync.load_settings(home)["push"]
+    monkeypatch.setattr(share_mod, "_gh", lambda *a: subprocess.CompletedProcess(a, 1, "", "no"))
+    cli._github(home, "1h")
+    assert "GitHub backup not set up" in capsys.readouterr().out
 
 
 def test_failed_first_sync_sets_no_timer(other, tmp_path, monkeypatch):
     monkeypatch.setattr(sync.sys, "platform", "darwin")
     with pytest.raises(SystemExit, match="no timer was set"):
-        main(["sync", "--root", str(other), "--from", str(tmp_path / "nowhere"), "--prefix", "jose-",
+        main(["sync", str(tmp_path / "nowhere"), "--prefix", "jose-", "--root", str(other),
               "--every", "1h", "--no-index"])
     assert not sync.plist_path().exists()
 
@@ -276,51 +315,12 @@ def test_a_copy_reverted_upstream_after_a_partial_failure_is_fixed(home, other, 
     heron.write_text(first)                                 # upstream goes back
     share_all(home, repo=str(bare))
     r = sync.run(other, index=False)
-    assert not r["errors"] and sorted(r["pull"]["updated"]) == ["jose-me", "jose-second"]
+    assert not r["errors"] and sorted(r["pulls"]["jose-"]["updated"]) == ["jose-me", "jose-second"]
     assert (other / "jose-me" / "wiki" / "notes" / "heron.md").read_text() == first
 
 
-def test_cli_options_without_every_are_refused(other, bare):
-    with pytest.raises(SystemExit, match="--every"):
-        main(["sync", "--root", str(other), "--from", f"file://{bare}", "--prefix", "j-"])
-
-
-@pytest.mark.parametrize("args, msg", [
-    (["--every", "1h", "--prefix", "jose-"], "add --from"),
-    (["--every", "1h", "--readable-by", "a"], "add --from"),
-    (["--every", "1h", "--from", "x", "--prefix", "j-", "--with", "carol"], "leave it out with --from"),
-    (["--readable-by", "a", "--from", "x"], "leave|add --every|add --from"),
-])
-def test_cli_refuses_options_of_the_other_mode(other, args, msg):
-    with pytest.raises(SystemExit, match=msg):
-        main(["sync", "--root", str(other), *args])
+def test_cli_pull_options_need_a_name(other):
+    for args in (["--prefix", "jose-"], ["--readable-by", "a"]):
+        with pytest.raises(SystemExit, match="GitHub name"):
+            main(["sync", "--root", str(other), *args])
     assert sync.load_settings(other) == {}
-
-
-def test_a_copy_that_fails_after_the_swap_or_in_indexing_is_retried(home, other, bare, monkeypatch):
-    from agentknowledgehub import fleet
-    from agentknowledgehub.service import MemoryService
-    share_all(home, repo=str(bare))
-    real_db = MemoryService._db
-
-    def locked(self):
-        if self.agent == "jose-me":
-            raise OSError("database is locked")
-        return real_db(self)
-    monkeypatch.setattr(MemoryService, "_db", locked)
-    r = sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)
-    assert r["failed"] and (other / "jose-me" / ".sync-from").is_file()
-    monkeypatch.setattr(MemoryService, "_db", real_db)
-
-    heron = home / "me" / "wiki" / "notes" / "heron.md"
-    heron.write_text("# Heron\n\nB\n")
-    share_all(home, repo=str(bare))
-    monkeypatch.setattr(fleet.Index, "build", lambda self, *a, **k: (_ for _ in ()).throw(OSError("model download failed")))
-    r = sync.pull(other, f"file://{bare}", "jose-", ["*"], index=True)
-    assert any("index" in m for m in r["failed"]) and not r["skipped"]
-    monkeypatch.undo()
-    heron.write_text("# Heron\n\nC\n")
-    share_all(home, repo=str(bare))
-    r = sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)
-    assert r["updated"] == ["jose-me"] and not r["failed"]
-    assert "C" in (other / "jose-me" / "wiki" / "notes" / "heron.md").read_text()

@@ -184,8 +184,18 @@ def pull(root: Path, source: str, prefix: str, readers: list[str] | None = None,
 
 
 # ---------- one tick ----------
+def pulls(s: dict) -> dict:
+    """{prefix: {"from", "readable_by"}} from the settings (also the single "pull" of the first version)."""
+    out = {k: v for k, v in (s.get("pulls") or {}).items() if isinstance(v, dict) and v.get("from")} \
+        if isinstance(s.get("pulls"), dict) else {}
+    old = s.get("pull")
+    if isinstance(old, dict) and old.get("from") and old.get("prefix", "") not in out:
+        out[old.get("prefix", "")] = old
+    return out
+
+
 def run(root: Path, index: bool = True) -> dict:
-    """What the timer calls: push and/or pull as set in sync.json. Errors are recorded, never raised."""
+    """What the timer calls: push and/or every pull set in sync.json. Errors are recorded, never raised."""
     root = Path(root).expanduser()
     s = load_settings(root)
     _idx(root).mkdir(parents=True, exist_ok=True)
@@ -206,13 +216,13 @@ def run(root: Path, index: bool = True) -> dict:
                     out[job] = {"remote": r["remote"], "committed": r["committed"]}
                 except (SystemExit, Exception) as e:
                     out["errors"].append(f"{job}: {e}")
-        if isinstance(s.get("pull"), dict):
-            p = s["pull"]
+        for prefix, p in pulls(s).items():
             try:
-                out["pull"] = pull(root, p["from"], p.get("prefix", ""), p.get("readable_by"), index=index)
-                out["errors"] += [f"pull: {m}" for m in out["pull"]["failed"]]
+                r = pull(root, p["from"], prefix, p.get("readable_by"), index=index)
+                out.setdefault("pulls", {})[prefix] = r
+                out["errors"] += [f"pull {prefix}: {m}" for m in r["failed"]]
             except (SystemExit, Exception) as e:
-                out["errors"].append(f"pull: {e}")
+                out["errors"].append(f"pull {prefix}: {e}")
         state = load_state(root)
         state["last_run"] = out
         if not out["errors"]:
@@ -222,6 +232,53 @@ def run(root: Path, index: bool = True) -> dict:
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
     return out
+
+
+# ---------- setting it up ----------
+GITHUB_URL = re.compile(r"github\.com[:/]([A-Za-z0-9][A-Za-z0-9-]*)/")
+
+
+def _reachable(url: str) -> bool:
+    return subprocess.run(["git", "ls-remote", "-q", "--", url, "HEAD"], capture_output=True, text=True,
+                          env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}).returncode == 0
+
+
+def resolve(who: str) -> tuple[str, str]:
+    """A GitHub user name -> (that user's knowledge-share repo, '<user>-'), over SSH or else HTTPS, whichever this
+    machine can read. A git URL or folder is kept; its prefix is the GitHub owner, or '' if there is none."""
+    if share_mod.USER_NAME.fullmatch(who) and not Path(who).expanduser().exists():
+        for url in (f"git@github.com:{who}/knowledge-share.git", f"https://github.com/{who}/knowledge-share.git"):
+            if _reachable(url):
+                return url, f"{who}-"
+        raise SystemExit(f"can't read github.com/{who}/knowledge-share: ask {who} to run `agentknowledgehub share "
+                         "--with <your GitHub name>`, accept the invite on github.com, and check that git can reach "
+                         "GitHub (an SSH key, or `gh auth login` then `gh auth setup-git`)")
+    m = GITHUB_URL.search(who)
+    return who, (f"{m.group(1)}-" if m else "")
+
+
+def setup(root: Path, every: str | None = None, push: bool = False, pull_from: tuple[str, str] | None = None,
+          readers: list[str] | None = None, index: bool = True, timer: bool = True) -> dict:
+    """Save the settings, sync once now, then (if that worked) set the timer. pull_from = (source, prefix)."""
+    root = Path(root).expanduser()
+    s = load_settings(root)
+    s["every"] = every or s.get("every") or "15m"
+    seconds = parse_every(s["every"])
+    if push:
+        s["push"] = s.get("push") or True
+    if pull_from:
+        src, prefix = pull_from
+        s.setdefault("pulls", {})[prefix] = {"from": src, "readable_by": readers or ["*"]}
+        if isinstance(s.get("pull"), dict) and s["pull"].get("prefix", "") == prefix:
+            del s["pull"]
+    save_settings(root, s)
+    r = run(root, index=index)
+    if r.get("errors"):
+        raise SystemExit("sync failed, so no timer was set:\n  " + "\n  ".join(r["errors"]) +
+                         "\nfix that and run the same command again")
+    r["timer"] = str(install_timer(root, seconds)) if timer else ""
+    r["every"] = s["every"]
+    return r
 
 
 # ---------- the timer (macOS launchd) ----------

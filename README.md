@@ -157,6 +157,10 @@ it:
   without a prompt;
 - adds a short "Memory: Agent Knowledge Hub" section to the agent's `CLAUDE.md` (once).
 
+Last, if the GitHub CLI is logged in (`gh auth login`), it sets up two private repos and a timer (see
+*Managing, backing up and sharing wikis*): `knowledge-backup` (everything) and `knowledge-share` (your wikis without private
+pages), updated every 15 minutes (`--every 1h`, `2h`, `1d` ...; `--no-github` skips it).
+
 Then restart each agent. The first start builds the search index in the background; keyword search works
 meanwhile. Options: `--agents-dir DIR`, `--dry-run`, `--yes`, `--only a,b`, `--skip a,b`, and
 `--create-missing` to give agents without a wiki a new one. Running it again changes nothing that is done.
@@ -252,9 +256,11 @@ agentknowledgehub list                                   # every wiki: pages, ow
 agentknowledgehub delete --agent old --yes               # moves it to ~/.agentknowledgehub/.trash
 agentknowledgehub backup                                 # everything, to one private GitHub repo
 agentknowledgehub import <backup URL>                    # restore everything on a new machine
-agentknowledgehub share --agent research --with bob      # one wiki without private pages, bob invited read-only
+agentknowledgehub share --with bob                      # all your wikis without private pages, bob invited read-only
+agentknowledgehub sync alice                             # get what alice shared with you, as alice-<wiki>, kept up to date
+agentknowledgehub sync --every 1h                        # back up and share your own wikis every hour
+agentknowledgehub share --agent research --with bob      # one wiki in its own repo
 agentknowledgehub import <folder or git URL> --agent alice-research
-agentknowledgehub sync --every 1h --with bob            # backup + share every hour; bob pulls with sync --from
 ```
 
 `backup` and `share` need the GitHub CLI (`gh auth login` once), or `--repo <git URL>` of a repo you made yourself.
@@ -276,8 +282,8 @@ filled in; if a wiki of the same name already has pages, it stops before changin
 tokens are never backed up: make new ones with `agentknowledgehub tokens`. `backup --agent X` saves one wiki to
 `X-knowledge-backup`; restore it with `import <URL> --agent X`.
 
-**Share with other people.** `share` pushes to a separate private repo, `<agent>-knowledge`, and `--with` invites
-GitHub users with read-only access. Your friend adds it next to their own wikis:
+**Share one wiki.** `share --agent X` pushes that wiki to its own private repo, `<agent>-knowledge`, and `--with`
+invites GitHub users with read-only access. Your friend adds it next to their own wikis:
 
 ```
 agentknowledgehub import https://github.com/<you>/research-knowledge --agent alice-research
@@ -287,21 +293,23 @@ agentknowledgehub import https://github.com/<you>/research-knowledge --agent ali
 
 To update, run `share` again; your friend runs the same `import` with `--replace`.
 
-**Keep someone in sync on a timer (macOS).** `sync` does the backup and the sharing for you, as often as you like:
+**Share everything with someone, kept up to date (macOS).** Three short commands:
 
 ```
-agentknowledgehub sync --every 15m --with bob          # you: 15m, 1h, 2h, 1d ...
-agentknowledgehub sync --from https://github.com/<you>/knowledge-share --prefix you- --every 15m   # bob
+agentknowledgehub sync --every 15m        # you, once (install does this): backup + share every 15 minutes
+agentknowledgehub share --with bob        # you: invite bob (GitHub name) to your knowledge-share repo, read-only
+agentknowledgehub sync <your GitHub name> # bob, after accepting the invite on github.com
 ```
 
 On your machine each run backs up the whole memory to `knowledge-backup` and pushes all your own wikis, without
-private pages, to one private repo, `knowledge-share` (`--with` invites GitHub users to it read-only, once).
-Wikis you imported from someone else are never passed on. On bob's machine each run fetches that repo and updates
-only the wikis that changed, as read-only copies named `you-<wiki>`, and lets his agents read the new copies
-(`--readable-by`, default all agents, added to `acl.json` only for names it has no entry for). It never touches a
-wiki it did not create and never deletes one: a wiki you stop sharing is reported and kept. The timer is a launchd
-job; `sync --status` shows the last run, `sync --off` stops it, and the output goes to `~/.agentknowledgehub/.index/sync.log`.
-Settings live in `.index/sync.json`.
+private pages, to one private repo, `knowledge-share`. Wikis you got from someone else are never passed on. On
+bob's machine each run fetches your `knowledge-share` (over SSH, or HTTPS through `gh auth setup-git`) and updates
+only the wikis that changed, as read-only copies named `<you>-<wiki>` (`--prefix` picks another name; a git URL
+works too). His agents can read the new copies (`--readable-by`, default all agents, added to `acl.json` only for
+names it has no entry for). It never touches a wiki it did not create and never deletes one: a wiki you stop
+sharing is reported and kept. One timer (a launchd job) runs everything, at the interval of the last `--every`;
+`sync --status` shows the last run, `sync --off` stops it, the output goes to `~/.agentknowledgehub/.index/sync.log`
+and the settings live in `.index/sync.json`.
 
 - **What a share leaves out:** private pages (`wiki/private/`, `private: true`), superseded rule pages, and
   `index.md` / `log.md` lines that link to them. `raw/` files have no private flag: check them before sharing.
