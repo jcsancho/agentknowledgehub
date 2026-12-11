@@ -34,6 +34,7 @@ FORMAT = 1
 OWNED = ("wiki", "raw", "files", "CLAUDE.md", "index.md", "log.md", "facts.jsonl", "tables.jsonl", "SOUL.md",
          MANIFEST)  # what export writes
 FIRST_EXPORT_OK = {"readme.md", "license"}      # a fresh GitHub repo may hold these; anything else is refused
+SYNC_MARK = ".sync-from"                       # in a copy made by `sync`: the repo it came from
 PERSONA_SOUL = ".persona-SOUL.md"              # an imported agent soul, until it is moved to .persona/
 FACT_KEYS = ("key", "value", "as_of", "valid_to", "support", "evidence", "created")
 
@@ -186,9 +187,20 @@ def export_wiki(root: Path, agent: str, out: Path, full: bool = False) -> dict:
                 f.write(json.dumps({"table": t, "row": json.loads(d)}, ensure_ascii=False, sort_keys=True) + "\n")
         table_rows = len(recs)
 
+    origin = {}                                     # a backup remembers a wiki that came from someone else
+    if full:
+        try:
+            m = json.loads((root / agent / MANIFEST).read_text())
+            if not m.get("private_included") or m.get("foreign"):
+                origin = {"foreign": True, **({"sync_from": m["sync_from"]} if m.get("sync_from") else {})}
+        except (OSError, ValueError, AttributeError):
+            pass
+        mark = root / agent / SYNC_MARK
+        if _regular(mark):
+            origin = {"foreign": True, "sync_from": mark.read_text().strip()}
     manifest = {"format": FORMAT, "agent": agent, "exported": datetime.date.today().isoformat(), "pages": pages,
                 "sources": sources, "facts": facts, "private_included": full,
-                **({"files": files, "table_rows": table_rows} if full else {})}
+                **({"files": files, "table_rows": table_rows} if full else {}), **origin}
     (out / MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n")
     return {**manifest, "out": str(out), "left_out": len(left_out)}
 
@@ -310,6 +322,8 @@ def import_wiki(root: Path, agent: str, source: str, replace: bool = False) -> d
             shutil.rmtree(dest)
         stage.rename(dest)
 
+    if isinstance(manifest.get("sync_from"), str):    # a restored sync copy keeps being updated by that sync
+        (dest / SYNC_MARK).write_text(manifest["sync_from"] + "\n")
     soul = root / ".persona" / "agents" / agent / "SOUL.md"
     from .init import AGENT_SOUL
     if _regular(dest / PERSONA_SOUL) and (not soul.exists() or soul.read_text() == AGENT_SOUL.format(agent=agent)):
@@ -681,14 +695,15 @@ def own_wikis(root: Path) -> list[str]:
     out = []
     for r in wiki_list(root):
         p = root / r["name"]
-        if (p / ".sync-from").exists():
+        if (p / SYNC_MARK).exists():
             continue
         if not p.is_symlink() and (p / MANIFEST).is_file():
             try:
-                full = json.loads((p / MANIFEST).read_text()).get("private_included") is True
+                m = json.loads((p / MANIFEST).read_text())
+                mine = m.get("private_included") is True and not m.get("foreign")
             except (OSError, ValueError, AttributeError):
-                full = False
-            if not full:
+                mine = False
+            if not mine:
                 continue
         out.append(r["name"])
     return out

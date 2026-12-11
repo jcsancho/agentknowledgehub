@@ -142,7 +142,13 @@ def _sync(a):
         sync.save_settings(root, {})
         print("sync stopped" if removed else "no timer was set; sync settings cleared")
         return
-    if not a.every and (a.source or a.prefix or a.users or a.no_timer or a.backup_repo or a.share_repo):
+    pull_only = [f for f, v in (("--prefix", a.prefix), ("--readable-by", a.readable_by), ("--no-index", a.no_index)) if v]
+    push_only = [f for f, v in (("--with", a.users), ("--backup-repo", a.backup_repo), ("--share-repo", a.share_repo)) if v]
+    if a.source and push_only:
+        raise SystemExit(f"{', '.join(push_only)} is for sharing your own wikis; leave it out with --from")
+    if not a.source and pull_only:
+        raise SystemExit(f"{', '.join(pull_only)} is for pulling someone's wikis: add --from <their shared repo URL>")
+    if not a.every and (a.source or pull_only or push_only or a.no_timer):
         raise SystemExit("add --every (e.g. --every 15m) to start sync; see sync --status for the current settings")
     if a.status or not a.every:
         s, st = sync.load_settings(root), sync.load_state(root)
@@ -165,7 +171,7 @@ def _sync(a):
         if not a.prefix or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*[-_]", a.prefix):
             raise SystemExit("give --prefix ending in - or _ (e.g. jose-): the copies are named <prefix><wiki>, so "
                              "they never take the name of a wiki of your own")
-        s["pull"] = {"from": a.source, "prefix": a.prefix, "readable_by": a.readable_by}
+        s["pull"] = {"from": a.source, "prefix": a.prefix, "readable_by": a.readable_by or ["*"]}
     else:
         from .share import _check_users
         _check_users(a.users)
@@ -186,6 +192,8 @@ def _sync(a):
         print(f"pulled: {len(p['created'])} new, {len(p['updated'])} updated")
         for x in p["skipped"]:
             print("skipped " + x)
+        for x in p["failed"]:
+            print("failed " + x)
         for x in p["gone_upstream"]:
             print(f"{x}: no longer shared upstream; kept here (delete it with: agentknowledgehub delete --agent {x} --yes)")
     if r.get("errors"):
@@ -320,7 +328,7 @@ def main(argv=None):
     s.add_argument("--every", help="how often: 15m, 1h, 2h, 1d (5m at least); sets up the timer")
     s.add_argument("--from", dest="source", help="pull mode: git URL of someone's shared repo (made by their sync)")
     s.add_argument("--prefix", help="pull mode: name the copies <prefix><wiki>, e.g. jose-")
-    s.add_argument("--readable-by", nargs="+", default=["*"], metavar="AGENT",
+    s.add_argument("--readable-by", nargs="+", metavar="AGENT",
                    help="pull mode: agents allowed to read the new copies (default: all, '*')")
     s.add_argument("--with", dest="users", nargs="+", default=[], metavar="USER",
                    help="push mode: GitHub users to invite read-only to the shared repo")

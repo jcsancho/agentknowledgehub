@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 from . import share as share_mod
-from .share import MANIFEST, SHARE_MANIFEST, _git, _is_url, repos_dir
+from .share import SHARE_MANIFEST, SYNC_MARK, _git, _is_url, repos_dir
 
 LABEL = "com.agentknowledgehub.sync"
 EVERY = re.compile(r"(\d+)([mhd])")
@@ -70,7 +70,7 @@ def load_state(root: Path) -> dict:
 
 
 # ---------- pull ----------
-MARK = ".sync-from"                                 # in each copy sync made: the repo it came from
+MARK = SYNC_MARK                                    # in each copy sync made: the repo it came from
 
 
 def _pull_folder(root: Path, prefix: str) -> Path:
@@ -135,8 +135,9 @@ def pull(root: Path, source: str, prefix: str, readers: list[str] | None = None,
             if diff.returncode == 0 else set(agents)       # that commit is gone from the shallow clone: redo all
     else:
         changed = set(agents)
+    changed |= set(done.get("retry") or []) if last else set()      # copies that failed last time
 
-    updated, created, skipped, retry = [], [], [], False
+    updated, created, skipped, failed = [], [], [], []
     for a in agents:
         name = prefix + a
         dest = root / name
@@ -153,9 +154,8 @@ def pull(root: Path, source: str, prefix: str, readers: list[str] | None = None,
         was_there = dest.exists()
         try:
             import_wiki(root, name, str(folder / "wikis" / a), replace=True)
-        except SystemExit as e:
-            skipped.append(f"{name}: {e}")
-            retry = True                            # not recorded as done: the next run tries again
+        except (SystemExit, Exception) as e:        # e.g. disk full: the next run tries this copy again
+            failed.append((a, f"{name}: {e}"))
             continue
         (dest / MARK).write_text(src + "\n")
         (updated if was_there else created).append(name)
@@ -169,13 +169,13 @@ def pull(root: Path, source: str, prefix: str, readers: list[str] | None = None,
         from .fleet import FleetMemory
         for name in updated + created:
             FleetMemory(root, name).index(name).build(background=False)
-    if not retry:
-        st = load_state(root)
-        st.setdefault("pulls", {})[prefix] = {"from": src, "head": new}
-        _write_json(_idx(root) / "sync-state.json", st)
+    st = load_state(root)
+    st.setdefault("pulls", {})[prefix] = {"from": src, "head": new, "retry": [a for a, _ in failed]}
+    _write_json(_idx(root) / "sync-state.json", st)
     gone = sorted(p.name for p in root.iterdir() if p.is_dir() and p.name.startswith(prefix)
                   and _made_by_sync(p, src) and p.name[len(prefix):] not in agents)
-    return {"head": new, "created": created, "updated": updated, "skipped": skipped, "gone_upstream": gone}
+    return {"head": new, "created": created, "updated": updated, "skipped": skipped,
+            "failed": [m for _, m in failed], "gone_upstream": gone}
 
 
 # ---------- one tick ----------
@@ -199,13 +199,14 @@ def run(root: Path, index: bool = True) -> dict:
                 try:
                     r = fn()
                     out[job] = {"remote": r["remote"], "committed": r["committed"]}
-                except SystemExit as e:
+                except (SystemExit, Exception) as e:
                     out["errors"].append(f"{job}: {e}")
         if isinstance(s.get("pull"), dict):
             p = s["pull"]
             try:
                 out["pull"] = pull(root, p["from"], p.get("prefix", ""), p.get("readable_by"), index=index)
-            except (SystemExit, KeyError) as e:
+                out["errors"] += [f"pull: {m}" for m in out["pull"]["failed"]]
+            except (SystemExit, Exception) as e:
                 out["errors"].append(f"pull: {e}")
         state = load_state(root)
         state["last_run"] = out

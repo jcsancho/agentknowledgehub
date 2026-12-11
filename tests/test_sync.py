@@ -189,7 +189,7 @@ def test_failed_update_is_retried_even_after_more_upstream_changes(home, other, 
     def boom(root, agent, source, replace=False):
         raise SystemExit("boom")
     monkeypatch.setattr(share_mod, "import_wiki", boom)
-    assert sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)["skipped"]
+    assert sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)["failed"]
     monkeypatch.setattr(share_mod, "import_wiki", real)
     (home / "second" / "wiki" / "x.md").write_text("# X\n\nnew\n")
     share_all(home, repo=str(bare))
@@ -239,9 +239,59 @@ def test_wikis_restored_from_your_backup_are_shared_but_pulled_ones_are_not(home
     assert share_mod.own_wikis(new) == ["me"]
     share_all(home, repo=str(bare))
     sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)
+    export_wiki(home, "me", tmp_path / "exp")
+    import_wiki(other, "hand-me", str(tmp_path / "exp"))
     assert share_mod.own_wikis(other) == ["alyssa"]
+    # her backup, restored on a new Mac: Jose's copies stay foreign and keep being updated by her sync
+    share_mod.export_all(other, tmp_path / "her-bk")
+    newer = tmp_path / "newer"
+    share_mod.import_all(newer, str(tmp_path / "her-bk"))
+    assert share_mod.own_wikis(newer) == ["alyssa"]
+    (home / "me" / "wiki" / "notes" / "heron.md").write_text("# Heron\n\nv3\n")
+    share_all(home, repo=str(bare))
+    r = sync.pull(newer, f"file://{bare}", "jose-", ["*"], index=False)
+    assert r["updated"] == ["jose-me"] and not r["skipped"]
+
+
+def test_a_copy_reverted_upstream_after_a_partial_failure_is_fixed(home, other, bare, monkeypatch):
+    ensure_root(home, "second")
+    heron = home / "me" / "wiki" / "notes" / "heron.md"
+    share_all(home, repo=str(bare))
+    sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)
+    first = heron.read_text()
+    heron.write_text("# Heron\n\nB\n")
+    (home / "second" / "wiki" / "x.md").write_text("# X\n\nB\n")
+    share_all(home, repo=str(bare))
+    real = share_mod.import_wiki
+
+    def half(root, agent, source, replace=False):
+        if agent == "jose-second":
+            raise OSError("disk full")
+        return real(root, agent, source, replace)
+    monkeypatch.setattr(share_mod, "import_wiki", half)
+    sync.save_settings(other, {"every": "1h", "pull": {"from": f"file://{bare}", "prefix": "jose-"}})
+    r = sync.run(other, index=False)
+    assert r["errors"] and "disk full" in r["errors"][0] and "last_ok" not in sync.load_state(other)
+    monkeypatch.setattr(share_mod, "import_wiki", real)
+    heron.write_text(first)                                 # upstream goes back
+    share_all(home, repo=str(bare))
+    r = sync.run(other, index=False)
+    assert not r["errors"] and sorted(r["pull"]["updated"]) == ["jose-me", "jose-second"]
+    assert (other / "jose-me" / "wiki" / "notes" / "heron.md").read_text() == first
 
 
 def test_cli_options_without_every_are_refused(other, bare):
     with pytest.raises(SystemExit, match="--every"):
         main(["sync", "--root", str(other), "--from", f"file://{bare}", "--prefix", "j-"])
+
+
+@pytest.mark.parametrize("args, msg", [
+    (["--every", "1h", "--prefix", "jose-"], "add --from"),
+    (["--every", "1h", "--readable-by", "a"], "add --from"),
+    (["--every", "1h", "--from", "x", "--prefix", "j-", "--with", "carol"], "leave it out with --from"),
+    (["--readable-by", "a", "--from", "x"], "leave|add --every|add --from"),
+])
+def test_cli_refuses_options_of_the_other_mode(other, args, msg):
+    with pytest.raises(SystemExit, match=msg):
+        main(["sync", "--root", str(other), *args])
+    assert sync.load_settings(other) == {}
