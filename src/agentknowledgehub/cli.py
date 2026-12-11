@@ -123,14 +123,20 @@ def _backup(a):
 def _share(a):
     from .share import share, share_all
     if not a.agent:
+        from . import sync
         r = share_all(Path(a.root), a.repo, a.users)
+        s = sync.load_settings(Path(a.root))
+        if s and not s.get("push"):                 # a timer runs already (pulling): keep this share updated too
+            s["push"] = True
+            sync.save_settings(Path(a.root), s)
         print(f"shared {len(r['agents'])} wikis without private pages -> {r['remote']}"
               + ("" if r["committed"] else " (no changes since last time)"))
         print(f"left out {r['left_out']} private or superseded pages; raw/ files are all included")
         if r.get("invited"):
             print(f"invited (read-only): {', '.join(r['invited'])}; they accept the invite on github.com, then run: "
                   f"agentknowledgehub sync <your GitHub name>")
-        print("it updates on its own while sync runs (agentknowledgehub sync --status)")
+        print("it updates on its own while sync runs (agentknowledgehub sync --status)" if s else
+              "start keeping it updated with: agentknowledgehub sync --every 15m")
         return
     r = share(Path(a.root), a.agent, a.repo, a.users)
     _published(r, "share")
@@ -150,6 +156,15 @@ def _print_sync(r):
             print("  skipped " + x)
         for x in p["gone_upstream"]:
             print(f"  {x}: no longer shared; kept here (remove it with: agentknowledgehub delete --agent {x} --yes)")
+
+
+def _print_timer(r, root):
+    if r.get("timer"):
+        print(f"timer set: every {r['every']} ({r['timer']}); log: {root / '.index' / 'sync.log'}")
+    elif r.get("cron"):
+        print(f"synced once. No timer on this system: add a cron line that runs every {r['every']}: {r['cron']}")
+    else:
+        print("no timer set (--no-timer)")
 
 
 def _sync(a):
@@ -191,11 +206,15 @@ def _sync(a):
         print(f"getting {src} as {prefix}<wiki> (first time: a few minutes)...", flush=True)
     else:
         print("backing up and sharing your wikis...", flush=True)
-    r = sync.setup(root, a.every, push=not a.who, pull_from=pull_from, readers=a.readable_by,
+    s = sync.load_settings(root)
+    push = not a.who and not s.get("push") and not sync.pulls(s)     # a bare --every on a new machine: your own
+    if not a.who and not push:
+        print(f"changing the interval to {a.every}" + ("" if s.get("push") else
+              " (your own wikis are not shared: agentknowledgehub share turns that on)"))
+    r = sync.setup(root, a.every, push=push, pull_from=pull_from, readers=a.readable_by,
                    index=not a.no_index, timer=not a.no_timer)
     _print_sync(r)
-    print(f"timer set: every {r['every']} ({r['timer']}); log: {root / '.index' / 'sync.log'}" if r["timer"]
-          else "no timer set (--no-timer)")
+    _print_timer(r, root)
     if a.who:
         print("the copies are read-only; restart your agents, then they search them with memory_search scope=\"all\"")
 
@@ -203,6 +222,9 @@ def _sync(a):
 def _install(a):
     from .install import apply, plan
     root = Path(a.root).expanduser()
+    if a.every:
+        from .sync import parse_every
+        parse_every(a.every)                        # a bad interval stops before anything moves
     agents_dir = a.agents_dir
     if not agents_dir:
         if not sys.stdin.isatty():
@@ -217,6 +239,10 @@ def _install(a):
     for r in rows:
         print(f"  {r['agent']:<28} {say.get(r['action']) or 'skip: ' + r['why']}")
     todo = [r for r in rows if r["action"] != "skip"]
+    if todo and not a.no_github:
+        print(f"  then: back up and share to GitHub every {a.every or 'set interval (default 15m)'}: private repos "
+              "knowledge-backup (everything, private pages too) and knowledge-share (your wikis without private "
+              "pages), if `gh` is logged in; --no-github skips this")
     if not todo or a.dry_run:
         print("nothing to do" if not todo else "dry run: nothing changed")
         return
@@ -237,17 +263,17 @@ def _install(a):
           "'Pending approval', Claude Code doesn't trust that folder yet: start `claude` there once and accept.")
     if any(r["action"] == "move" for r in todo):
         print("the moved wikis now show as deleted plus a link in each agent's git repo; commit that if you keep the "
-              "agents in git. Their off-machine copy is now the GitHub backup.")
+              "agents in git." + (" Their off-machine copy is `agentknowledgehub backup`." if a.no_github else ""))
     if not a.no_github:
         _github(root, a.every)
 
 
-def _github(root: Path, every: str):
+def _github(root: Path, every: str | None):
     """install's last step: the two private repos (knowledge-backup, knowledge-share) and the timer."""
     from . import sync
     from .share import _gh
+    every = every or sync.load_settings(root).get("every") or "15m"
     try:
-        sync.parse_every(every)
         if _gh("auth", "status").returncode:
             raise SystemExit("`gh` is not logged in (run `gh auth login`)")
         print(f"setting up GitHub: private repos knowledge-backup (everything) and knowledge-share (your wikis "
@@ -257,7 +283,9 @@ def _github(root: Path, every: str):
         print(f"GitHub backup not set up: {e}\nthen run: agentknowledgehub sync --every {every}")
         return
     _print_sync(r)
-    print(f"timer set: every {r['every']}. Share with someone: agentknowledgehub share --with <their GitHub name>")
+    _print_timer(r, root)
+    print("Their off-machine copy is now the GitHub backup. Share with someone: agentknowledgehub share --with "
+          "<their GitHub name>")
 
 
 def main(argv=None):
@@ -273,7 +301,8 @@ def main(argv=None):
     s.add_argument("--create-missing", action="store_true", help="give agents without a wiki a new one")
     s.add_argument("--dry-run", action="store_true", help="show what would happen, change nothing")
     s.add_argument("--yes", action="store_true", help="don't ask before changing anything")
-    s.add_argument("--every", default="15m", help="how often to back up and share to GitHub (default 15m)")
+    s.add_argument("--every", help="how often to back up and share to GitHub (default: the interval set before, "
+                                   "else 15m)")
     s.add_argument("--no-github", action="store_true", help="don't set up the GitHub backup and share")
     s.set_defaults(fn=_install)
 

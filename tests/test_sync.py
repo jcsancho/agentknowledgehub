@@ -324,3 +324,73 @@ def test_cli_pull_options_need_a_name(other):
         with pytest.raises(SystemExit, match="GitHub name"):
             main(["sync", "--root", str(other), *args])
     assert sync.load_settings(other) == {}
+
+
+def test_a_copy_that_fails_after_the_swap_or_in_indexing_is_retried(home, other, bare, monkeypatch):
+    from agentknowledgehub import fleet
+    from agentknowledgehub.service import MemoryService
+    share_all(home, repo=str(bare))
+    real_db = MemoryService._db
+
+    def locked(self):
+        if self.agent == "jose-me":
+            raise OSError("database is locked")
+        return real_db(self)
+    monkeypatch.setattr(MemoryService, "_db", locked)
+    r = sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)
+    assert r["failed"] and (other / "jose-me" / ".sync-from").is_file()
+    monkeypatch.setattr(MemoryService, "_db", real_db)
+
+    heron = home / "me" / "wiki" / "notes" / "heron.md"
+    heron.write_text("# Heron\n\nB\n")
+    share_all(home, repo=str(bare))
+    monkeypatch.setattr(fleet.Index, "build", lambda self, *a, **k: (_ for _ in ()).throw(OSError("model download failed")))
+    r = sync.pull(other, f"file://{bare}", "jose-", ["*"], index=True)
+    assert any("index" in m for m in r["failed"]) and not r["skipped"]
+    monkeypatch.undo()
+    heron.write_text("# Heron\n\nC\n")
+    share_all(home, repo=str(bare))
+    r = sync.pull(other, f"file://{bare}", "jose-", ["*"], index=False)
+    assert r["updated"] == ["jose-me"] and not r["failed"]
+    assert "C" in (other / "jose-me" / "wiki" / "notes" / "heron.md").read_text()
+
+
+def test_install_keeps_the_interval_you_chose(home, fake_gh, monkeypatch, capsys):
+    from agentknowledgehub import cli
+    monkeypatch.setattr(sync.sys, "platform", "darwin")
+    sync.save_settings(home, {"every": "1d", "push": True})
+    cli._github(home, None)
+    assert sync.load_settings(home)["every"] == "1d"
+    assert plistlib.loads(sync.plist_path().read_bytes())["StartInterval"] == 86400
+
+
+def test_every_alone_on_a_pulling_machine_only_changes_the_interval(home, other, bare, monkeypatch, capsys):
+    monkeypatch.setattr(sync.sys, "platform", "darwin")
+    share_all(home, repo=str(bare))
+    main(["sync", f"file://{bare}", "--prefix", "jose-", "--root", str(other), "--no-index"])
+    main(["sync", "--every", "2h", "--root", str(other), "--no-index"])
+    s = sync.load_settings(other)
+    assert s["every"] == "2h" and "push" not in s and "not shared" in capsys.readouterr().out
+
+
+def test_share_turns_on_pushing_when_a_timer_runs(home, fake_gh, monkeypatch):
+    sync.save_settings(home, {"every": "1h", "pulls": {}})
+    main(["share", "--root", str(home)])
+    assert sync.load_settings(home)["push"] is True
+
+
+def test_off_macos_sync_runs_once_and_gives_a_cron_line(home, other, bare, monkeypatch, capsys):
+    monkeypatch.setattr(sync.sys, "platform", "linux")
+    share_all(home, repo=str(bare))
+    main(["sync", f"file://{bare}", "--prefix", "jose-", "--root", str(other), "--no-index"])
+    out = capsys.readouterr().out
+    assert "cron line" in out and "sync --run" in out and (other / "jose-me").is_dir()
+
+
+def test_install_checks_the_interval_before_moving_anything(tmp_path):
+    agents = tmp_path / "agents"
+    (agents / "a" / "a-wiki").mkdir(parents=True)
+    (agents / "a" / "CLAUDE.md").write_text("# a\n")
+    with pytest.raises(SystemExit, match="bad interval"):
+        main(["install", "--root", str(tmp_path / "mem"), "--agents-dir", str(agents), "--yes", "--every", "1m"])
+    assert (agents / "a" / "a-wiki").is_dir() and not (agents / "a" / "a-wiki").is_symlink()

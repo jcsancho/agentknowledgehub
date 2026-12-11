@@ -159,7 +159,7 @@ it:
 
 Last, if the GitHub CLI is logged in (`gh auth login`), it sets up two private repos and a timer (see
 *Managing, backing up and sharing wikis*): `knowledge-backup` (everything) and `knowledge-share` (your wikis without private
-pages), updated every 15 minutes (`--every 1h`, `2h`, `1d` ...; `--no-github` skips it).
+pages), updated every 15 minutes (`--every 1h`, `2h`, `1d` ...; `--no-github` skips it). The plan it shows says so first.
 
 Then restart each agent. The first start builds the search index in the background; keyword search works
 meanwhile. Options: `--agents-dir DIR`, `--dry-run`, `--yes`, `--only a,b`, `--skip a,b`, and
@@ -307,7 +307,9 @@ bob's machine each run fetches your `knowledge-share` (over SSH, or HTTPS throug
 only the wikis that changed, as read-only copies named `<you>-<wiki>` (`--prefix` picks another name; a git URL
 works too). His agents can read the new copies (`--readable-by`, default all agents, added to `acl.json` only for
 names it has no entry for). It never touches a wiki it did not create and never deletes one: a wiki you stop
-sharing is reported and kept. One timer (a launchd job) runs everything, at the interval of the last `--every`;
+sharing is reported and kept. One timer (a launchd job) runs everything, at the interval of the last `--every`
+(on a machine that already syncs, `sync --every 2h` only changes the interval; `share` adds your own wikis to it).
+Off macOS, sync runs once and prints the cron line to add;
 `sync --status` shows the last run, `sync --off` stops it, the output goes to `~/.agentknowledgehub/.index/sync.log`
 and the settings live in `.index/sync.json`.
 

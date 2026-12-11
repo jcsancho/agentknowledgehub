@@ -276,7 +276,9 @@ def setup(root: Path, every: str | None = None, push: bool = False, pull_from: t
     if r.get("errors"):
         raise SystemExit("sync failed, so no timer was set:\n  " + "\n  ".join(r["errors"]) +
                          "\nfix that and run the same command again")
-    r["timer"] = str(install_timer(root, seconds)) if timer else ""
+    r["timer"] = str(install_timer(root, seconds)) if timer and sys.platform == "darwin" else ""
+    if timer and sys.platform != "darwin":
+        r["cron"] = " ".join(_command(root))
     r["every"] = s["every"]
     return r
 
