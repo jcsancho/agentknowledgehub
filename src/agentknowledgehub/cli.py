@@ -381,7 +381,7 @@ def main(argv=None):
     s.add_argument("--repo", help="GitHub repo name (default knowledge-share, or <agent>-knowledge with --agent; "
                                   "created private) or a git URL")
     s.add_argument("--with", dest="users", nargs="+", default=[], metavar="USER",
-                   help="GitHub users to invite with read-only access")
+                   help="GitHub users to invite (read-only only on an organization's repo)")
     s.set_defaults(fn=_share)
 
     s = sub.add_parser("sync", help="get someone's shared wikis (sync <GitHub name>), or back up and share yours, "

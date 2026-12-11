@@ -657,7 +657,7 @@ def backup(root: Path, agent: str | None = None, repo: str | None = None) -> dic
 
 
 def share(root: Path, agent: str, repo: str | None = None, users: list[str] | None = None) -> dict:
-    """Shareable export (no private pages) committed and pushed to its own private repo; invites users read-only."""
+    """Shareable export (no private pages) committed and pushed to its own private repo; invites users."""
     _check_users(users)
     r = _publish(root, agent, False, repo)
     return _invite(r, users)
@@ -670,7 +670,7 @@ def _check_users(users):
 
 
 def _invite(r: dict, users: list[str] | None) -> dict:
-    """Invite GitHub users read-only to the repo just pushed."""
+    """Invite GitHub users to the repo just pushed: read-only where GitHub allows it (an organization's repo)."""
     if users:
         slug = r["slug"] or next((m.group(1) for m in [re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$",
                                                                   r["remote"])] if m), "")
@@ -739,7 +739,7 @@ def export_shared(root: Path, out: Path) -> dict:
 
 
 def share_all(root: Path, repo: str | None = None, users: list[str] | None = None) -> dict:
-    """export_shared committed and pushed to one private repo (default knowledge-share); invites users read-only."""
+    """export_shared committed and pushed to one private repo (default knowledge-share); invites users."""
     _check_users(users)
     root = Path(root).expanduser()
     folder = repos_dir(root) / "knowledge-share"
