@@ -254,6 +254,7 @@ agentknowledgehub backup                                 # everything, to one pr
 agentknowledgehub import <backup URL>                    # restore everything on a new machine
 agentknowledgehub share --agent research --with bob      # one wiki without private pages, bob invited read-only
 agentknowledgehub import <folder or git URL> --agent alice-research
+agentknowledgehub sync --every 1h --with bob            # backup + share every hour; bob pulls with sync --from
 ```
 
 `backup` and `share` need the GitHub CLI (`gh auth login` once), or `--repo <git URL>` of a repo you made yourself.
@@ -285,6 +286,22 @@ agentknowledgehub import https://github.com/<you>/research-knowledge --agent ali
 ```
 
 To update, run `share` again; your friend runs the same `import` with `--replace`.
+
+**Keep someone in sync on a timer (macOS).** `sync` does the backup and the sharing for you, as often as you like:
+
+```
+agentknowledgehub sync --every 15m --with bob          # you: 15m, 1h, 2h, 1d ...
+agentknowledgehub sync --from https://github.com/<you>/knowledge-share --prefix you- --every 15m   # bob
+```
+
+On your machine each run backs up the whole memory to `knowledge-backup` and pushes all your own wikis, without
+private pages, to one private repo, `knowledge-share` (`--with` invites GitHub users to it read-only, once).
+Wikis you imported from someone else are never passed on. On bob's machine each run fetches that repo and updates
+only the wikis that changed, as read-only copies named `you-<wiki>`, and lets his agents read the new copies
+(`--readable-by`, default all agents, added to `acl.json` only for names it has no entry for). It never touches a
+wiki it did not create and never deletes one: a wiki you stop sharing is reported and kept. The timer is a launchd
+job; `sync --status` shows the last run, `sync --off` stops it, and the output goes to `~/.agentknowledgehub/.index/sync.log`.
+Settings live in `.index/sync.json`.
 
 - **What a share leaves out:** private pages (`wiki/private/`, `private: true`), superseded rule pages, and
   `index.md` / `log.md` lines that link to them. `raw/` files have no private flag: check them before sharing.

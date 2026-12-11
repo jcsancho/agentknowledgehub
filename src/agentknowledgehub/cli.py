@@ -1,9 +1,10 @@
-"""Command line: agentknowledgehub install | init | serve | tokens | list | delete | export | import | backup | share."""
+"""Command line: agentknowledgehub install | init | serve | tokens | list | delete | export | import | backup | share | sync."""
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -129,6 +130,74 @@ def _share(a):
     print(f"they add it with: agentknowledgehub import {r['remote']} --agent <name>")
 
 
+def _sync(a):
+    from . import sync
+    root = Path(a.root).expanduser()
+    if a.run:
+        r = sync.run(root)
+        print(json.dumps(r, indent=1))
+        return
+    if a.off:
+        removed = sync.remove_timer()
+        sync.save_settings(root, {})
+        print("sync stopped" if removed else "no timer was set; sync settings cleared")
+        return
+    if a.status or not a.every:
+        s, st = sync.load_settings(root), sync.load_state(root)
+        if not s:
+            print("sync is off. Start it with: agentknowledgehub sync --every 15m (your wikis to GitHub), or "
+                  "agentknowledgehub sync --from <shared repo URL> --prefix <name>- --every 15m (someone else's)")
+            return
+        print(f"every {s.get('every')}; push: {'on' if s.get('push') else 'off'}; "
+              f"pull: {s['pull']['from'] + ' as ' + s['pull'].get('prefix', '') + '<wiki>' if s.get('pull') else 'off'}")
+        print(f"timer: {sync.plist_path() if sync.plist_path().exists() else 'not installed'}")
+        last = st.get("last_run") or {}
+        print(f"last run: {last.get('time', 'never')}; last good run: {st.get('last_ok', 'never')}")
+        for e in last.get("errors", []):
+            print("error: " + e)
+        return
+    seconds = sync.parse_every(a.every)
+    s = sync.load_settings(root)
+    s["every"] = a.every
+    if a.source:
+        if not a.prefix or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*[-_]", a.prefix):
+            raise SystemExit("give --prefix ending in - or _ (e.g. jose-): the copies are named <prefix><wiki>, so "
+                             "they never take the name of a wiki of your own")
+        s["pull"] = {"from": a.source, "prefix": a.prefix, "readable_by": a.readable_by}
+    else:
+        from .share import _check_users
+        _check_users(a.users)
+        s["push"] = {k: v for k, v in (("backup_repo", a.backup_repo), ("share_repo", a.share_repo)) if v} or True
+    sync.save_settings(root, s)
+    if a.users and not a.source:              # invite once, with the first push
+        from .share import share_all
+        r = share_all(root, repo=a.share_repo, users=a.users)
+        print(f"shared {len(r['agents'])} wikis without private pages -> {r['remote']}; invited (read-only): "
+              f"{', '.join(r['invited'])}; they accept the invite on GitHub")
+    print("first sync now...", flush=True)
+    r = sync.run(root, index=not a.no_index)
+    for job in ("backup", "share"):
+        if job in r:
+            print(f"{job}: {r[job]['remote']}" + ("" if r[job]["committed"] else " (no changes)"))
+    if "pull" in r:
+        p = r["pull"]
+        print(f"pulled: {len(p['created'])} new, {len(p['updated'])} updated")
+        for x in p["skipped"]:
+            print("skipped " + x)
+        for x in p["gone_upstream"]:
+            print(f"{x}: no longer shared upstream; kept here (delete it with: agentknowledgehub delete --agent {x} --yes)")
+    if r.get("errors"):
+        for e in r["errors"]:
+            print("error: " + e)
+        raise SystemExit("the first sync failed, so no timer was set; fix the error and run the same command again")
+    if a.no_timer:
+        print("no timer set (--no-timer)")
+        return
+    print(f"timer set: every {a.every} ({sync.install_timer(root, seconds)}); log: {root / '.index' / 'sync.log'}")
+    if a.source:
+        print(f"the copies are read-only; your agents read them with memory_search scope=\"all\"")
+
+
 def _install(a):
     from .install import apply, plan
     root = Path(a.root).expanduser()
@@ -243,6 +312,24 @@ def main(argv=None):
     s.add_argument("--with", dest="users", nargs="+", default=[], metavar="USER",
                    help="GitHub users to invite with read-only access")
     s.set_defaults(fn=_share)
+
+    s = sub.add_parser("sync", help="on a timer: back up and share your wikis to GitHub, or pull someone's shared wikis")
+    s.add_argument("--root", default=str(DEFAULT_ROOT))
+    s.add_argument("--every", help="how often: 15m, 1h, 2h, 1d (5m at least); sets up the timer")
+    s.add_argument("--from", dest="source", help="pull mode: git URL of someone's shared repo (made by their sync)")
+    s.add_argument("--prefix", help="pull mode: name the copies <prefix><wiki>, e.g. jose-")
+    s.add_argument("--readable-by", nargs="+", default=["*"], metavar="AGENT",
+                   help="pull mode: agents allowed to read the new copies (default: all, '*')")
+    s.add_argument("--with", dest="users", nargs="+", default=[], metavar="USER",
+                   help="push mode: GitHub users to invite read-only to the shared repo")
+    s.add_argument("--backup-repo", help="push mode: repo for the full backup (default knowledge-backup)")
+    s.add_argument("--share-repo", help="push mode: repo for the shared wikis (default knowledge-share)")
+    s.add_argument("--status", action="store_true", help="show the settings and the last run")
+    s.add_argument("--off", action="store_true", help="stop the timer and clear the settings")
+    s.add_argument("--run", action="store_true", help="one sync now with the saved settings (what the timer runs)")
+    s.add_argument("--no-timer", action="store_true", help="save the settings and sync once, but set no timer")
+    s.add_argument("--no-index", action="store_true", help="pull mode: skip building the search index")
+    s.set_defaults(fn=_sync)
 
     a = p.parse_args(argv)
     a.fn(a)

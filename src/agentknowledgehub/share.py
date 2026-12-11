@@ -644,10 +644,19 @@ def backup(root: Path, agent: str | None = None, repo: str | None = None) -> dic
 
 def share(root: Path, agent: str, repo: str | None = None, users: list[str] | None = None) -> dict:
     """Shareable export (no private pages) committed and pushed to its own private repo; invites users read-only."""
+    _check_users(users)
+    r = _publish(root, agent, False, repo)
+    return _invite(r, users)
+
+
+def _check_users(users):
     for u in users or []:
         if not USER_NAME.fullmatch(u):
             raise SystemExit(f"bad GitHub user name {u!r}")
-    r = _publish(root, agent, False, repo)
+
+
+def _invite(r: dict, users: list[str] | None) -> dict:
+    """Invite GitHub users read-only to the repo just pushed."""
     if users:
         slug = r["slug"] or next((m.group(1) for m in [re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?$",
                                                                   r["remote"])] if m), "")
@@ -659,3 +668,46 @@ def share(root: Path, agent: str, repo: str | None = None, users: list[str] | No
                 raise SystemExit(f"could not invite {u}: {g.stderr.strip()}")
         r["invited"] = list(users)
     return r
+
+
+# ---------- all own wikis without private pages, in one repo (what `sync` pushes for other people) ----------
+SHARE_MANIFEST = "agentknowledgehub-share.json"
+
+
+def own_wikis(root: Path) -> list[str]:
+    """Wikis made here: not imported from someone else (an imported wiki is never passed on)."""
+    return [r["name"] for r in wiki_list(root) if not r["kind"].startswith("imported")]
+
+
+def export_shared(root: Path, out: Path) -> dict:
+    """Share export of every own wiki into out/wikis/<agent>/: no private pages, no facts, tables, profile,
+    acl.json or soul files. Never mixed with a whole-memory backup folder."""
+    root, out = Path(root).expanduser(), Path(out).expanduser().resolve()
+    agents = own_wikis(root)
+    if not agents:
+        raise SystemExit(f"no wikis of your own in {root}")
+    if out.exists() and any(not p.name.startswith(".") for p in out.iterdir()) and not (out / SHARE_MANIFEST).is_file():
+        raise SystemExit(f"{out} is not empty and holds no earlier share of all wikis ({SHARE_MANIFEST}); "
+                         "pick an empty folder")
+    out.mkdir(parents=True, exist_ok=True)
+    wikis = out / "wikis"
+    if wikis.is_dir():                              # wikis deleted (or imported) since last time leave it too
+        for d in wikis.iterdir():
+            if d.is_dir() and d.name not in agents and (d / MANIFEST).is_file():
+                shutil.rmtree(d)
+    totals = {"pages": 0, "left_out": 0}
+    for a in agents:
+        r = export_wiki(root, a, wikis / a, full=False)
+        totals["pages"] += r["pages"]; totals["left_out"] += r["left_out"]
+    manifest = {"format": FORMAT, "agents": agents, "pages": totals["pages"]}
+    (out / SHARE_MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n")
+    return {**manifest, "left_out": totals["left_out"], "out": str(out)}
+
+
+def share_all(root: Path, repo: str | None = None, users: list[str] | None = None) -> dict:
+    """export_shared committed and pushed to one private repo (default knowledge-share); invites users read-only."""
+    _check_users(users)
+    root = Path(root).expanduser()
+    folder = repos_dir(root) / "knowledge-share"
+    r = export_shared(root, folder)
+    return _invite({**r, **_push(folder, f"share of {len(r['agents'])} wikis", repo, "knowledge-share")}, users)
