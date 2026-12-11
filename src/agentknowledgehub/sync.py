@@ -16,6 +16,7 @@ import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -209,8 +210,9 @@ def run(root: Path, index: bool = True) -> dict:
     try:
         if s.get("push"):
             p = s["push"] if isinstance(s["push"], dict) else {}
-            for job, fn in (("backup", lambda: share_mod.backup(root, repo=p.get("backup_repo"))),
-                            ("share", lambda: share_mod.share_all(root, repo=p.get("share_repo")))):
+            jobs = ((("backup", lambda: share_mod.backup(root, repo=p.get("backup_repo"))),) if p.get("backup", True)
+                    else ()) + (("share", lambda: share_mod.share_all(root, repo=p.get("share_repo"))),)
+            for job, fn in jobs:
                 try:
                     r = fn()
                     out[job] = {"remote": r["remote"], "committed": r["committed"]}
@@ -262,10 +264,11 @@ def setup(root: Path, every: str | None = None, push: bool = False, pull_from: t
     """Save the settings, sync once now, then (if that worked) set the timer. pull_from = (source, prefix)."""
     root = Path(root).expanduser()
     s = load_settings(root)
+    before = json.loads(json.dumps(s))
     s["every"] = every or s.get("every") or "15m"
     seconds = parse_every(s["every"])
     if push:
-        s["push"] = s.get("push") or True
+        s["push"] = True if not isinstance(s.get("push"), dict) else {**s["push"], "backup": True}
     if pull_from:
         src, prefix = pull_from
         s.setdefault("pulls", {})[prefix] = {"from": src, "readable_by": readers or ["*"]}
@@ -273,12 +276,18 @@ def setup(root: Path, every: str | None = None, push: bool = False, pull_from: t
             del s["pull"]
     save_settings(root, s)
     r = run(root, index=index)
-    if r.get("errors"):
-        raise SystemExit("sync failed, so no timer was set:\n  " + "\n  ".join(r["errors"]) +
+    if r.get("skipped"):
+        raise SystemExit(r["skipped"] + "; try again in a minute")
+    mine = [e for e in r.get("errors", []) if (pull_from and e.startswith(f"pull {pull_from[1]}:"))
+            or (push and e.split(":")[0] in ("backup", "share"))]
+    if mine:                                        # what this command added is taken back
+        save_settings(root, before)
+        raise SystemExit("sync failed, so nothing was saved and no timer was set:\n  " + "\n  ".join(mine) +
                          "\nfix that and run the same command again")
+    r["warnings"] = [e for e in r.get("errors", []) if e not in mine]
     r["timer"] = str(install_timer(root, seconds)) if timer and sys.platform == "darwin" else ""
     if timer and sys.platform != "darwin":
-        r["cron"] = " ".join(_command(root))
+        r["cron"] = shlex.join(_command(root.resolve()))
     r["every"] = s["every"]
     return r
 

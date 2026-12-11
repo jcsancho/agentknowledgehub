@@ -373,10 +373,32 @@ def test_every_alone_on_a_pulling_machine_only_changes_the_interval(home, other,
     assert s["every"] == "2h" and "push" not in s and "not shared" in capsys.readouterr().out
 
 
-def test_share_turns_on_pushing_when_a_timer_runs(home, fake_gh, monkeypatch):
+def test_share_on_a_pulling_machine_adds_sharing_but_no_backup(home, fake_gh, monkeypatch):
+    remotes, calls = fake_gh
     sync.save_settings(home, {"every": "1h", "pulls": {}})
-    main(["share", "--root", str(home)])
-    assert sync.load_settings(home)["push"] is True
+    main(["share", "--root", str(home), "--repo", "my-share"])
+    assert sync.load_settings(home)["push"] == {"backup": False, "share_repo": "my-share"}
+    r = sync.run(home)
+    assert "backup" not in r and r["share"]["remote"].endswith("my-share.git")
+    assert not (remotes / "knowledge-backup.git").exists()
+
+
+def test_a_failed_new_pull_is_not_kept(home, other, bare, tmp_path, monkeypatch):
+    monkeypatch.setattr(sync.sys, "platform", "darwin")
+    with pytest.raises(SystemExit, match="nothing was saved"):
+        main(["sync", str(tmp_path / "typo"), "--prefix", "typo-", "--root", str(other), "--no-index"])
+    assert sync.load_settings(other) == {}
+    share_all(home, repo=str(bare))
+    main(["sync", f"file://{bare}", "--prefix", "good-", "--root", str(other), "--no-index"])
+    assert list(sync.load_settings(other)["pulls"]) == ["good-"]
+
+
+def test_cron_line_is_quoted_and_absolute(tmp_path, monkeypatch):
+    monkeypatch.setattr(sync.sys, "platform", "linux")
+    monkeypatch.setattr(sync, "run", lambda root, index=True: {"errors": []})
+    monkeypatch.chdir(tmp_path)
+    r = sync.setup("rel mem", "15m", push=True)
+    assert f"--root '{(tmp_path / 'rel mem').resolve()}'" in r["cron"]
 
 
 def test_off_macos_sync_runs_once_and_gives_a_cron_line(home, other, bare, monkeypatch, capsys):

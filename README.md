@@ -308,7 +308,7 @@ only the wikis that changed, as read-only copies named `<you>-<wiki>` (`--prefix
 works too). His agents can read the new copies (`--readable-by`, default all agents, added to `acl.json` only for
 names it has no entry for). It never touches a wiki it did not create and never deletes one: a wiki you stop
 sharing is reported and kept. One timer (a launchd job) runs everything, at the interval of the last `--every`
-(on a machine that already syncs, `sync --every 2h` only changes the interval; `share` adds your own wikis to it).
+(on a machine that already syncs, `sync --every 2h` only changes the interval; `share` adds sharing your own wikis to it, without the backup).
 Off macOS, sync runs once and prints the cron line to add;
 `sync --status` shows the last run, `sync --off` stops it, the output goes to `~/.agentknowledgehub/.index/sync.log`
 and the settings live in `.index/sync.json`.

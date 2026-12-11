@@ -126,8 +126,11 @@ def _share(a):
         from . import sync
         r = share_all(Path(a.root), a.repo, a.users)
         s = sync.load_settings(Path(a.root))
-        if s and not s.get("push"):                 # a timer runs already (pulling): keep this share updated too
-            s["push"] = True
+        if s:                                       # a timer runs already: keep this share updated too (no backup
+            p = s.get("push") if isinstance(s.get("push"), dict) else ({} if s.get("push") else {"backup": False})
+            if a.repo:                              # is added: that one is install's or sync --every's choice)
+                p["share_repo"] = a.repo
+            s["push"] = p or True
             sync.save_settings(Path(a.root), s)
         print(f"shared {len(r['agents'])} wikis without private pages -> {r['remote']}"
               + ("" if r["committed"] else " (no changes since last time)"))
@@ -214,6 +217,8 @@ def _sync(a):
     r = sync.setup(root, a.every, push=push, pull_from=pull_from, readers=a.readable_by,
                    index=not a.no_index, timer=not a.no_timer)
     _print_sync(r)
+    for w in r.get("warnings", []):
+        print("warning (from an earlier setting): " + w)
     _print_timer(r, root)
     if a.who:
         print("the copies are read-only; restart your agents, then they search them with memory_search scope=\"all\"")
@@ -240,7 +245,7 @@ def _install(a):
         print(f"  {r['agent']:<28} {say.get(r['action']) or 'skip: ' + r['why']}")
     todo = [r for r in rows if r["action"] != "skip"]
     if todo and not a.no_github:
-        print(f"  then: back up and share to GitHub every {a.every or 'set interval (default 15m)'}: private repos "
+        print(f"  then: back up and share to GitHub every {a.every or 'time sync runs (default 15m)'}: private repos "
               "knowledge-backup (everything, private pages too) and knowledge-share (your wikis without private "
               "pages), if `gh` is logged in; --no-github skips this")
     if not todo or a.dry_run:
