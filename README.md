@@ -236,8 +236,8 @@ Prompt: `ingest` (step-by-step recipe for adding a document).
 Save this as `~/.agentknowledgehub/.index/acl.json`. Wikis not listed are closed to other agents (the default).
 `"*"` means every agent. Changes apply on the next call, with no restart. Pages under `wiki/private/` or with
 `private: true` in their front matter stay hidden from other agents even when the wiki is readable.
-`read` also lets an agent see that wiki's current facts in a `scope="all"` search, except facts whose source is
-one of those private pages. Tables are never shared.
+`read` also lets an agent see that wiki's current facts in a `scope="all"` search, including facts taken from
+private pages. Tables are never shared.
 
 **Security note.** In stdio mode (the default) the agent name comes from the client's config, so any process
 that can start the server can pick any name: the ACL keeps agents from wandering into each other's notes, but

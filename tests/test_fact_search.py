@@ -90,16 +90,31 @@ def test_strong_fact_comes_alone_and_cached_false_searches_pages(root):
     assert not full.get("fact_only") and full["hits"] and full["facts"][0]["key"] == "user.age"
 
 
-def test_fact_from_a_private_page_stays_with_its_agent(root):
+def test_facts_from_private_pages_are_shared_with_readers(root):
     other = MemoryService(root, "other")
-    other.write("wiki/health.md", "---\nprivate: true\n---\n# Health\n\nBlood type AB negative.\n")
-    other.fact_record("user.blood-type", "AB negative", "wiki/health.md", "2026-12-01")
-    other.write("wiki/private/pay.md", "# Pay\n\n99000\n")
-    other.fact_record("user.salary", "99000", "other:wiki/private/pay.md", "2026-12-01")
-    me = MemoryService(root, "hivey")
-    for q in ("what is my blood type", "what is my salary"):
-        assert not any(ns == "other" for ns, _ in keys(me.search(q, scope="all"))), q
-    assert ("other", "user.blood-type") in keys(other.search("what is my blood type", cached=False))
+    other.write("wiki/private/health.md", "# Health\n\nBlood type AB negative.\n")
+    other.fact_record("user.blood-type", "AB negative", "wiki/private/health.md", "2026-12-01")
+    assert ("other", "user.blood-type") in keys(MemoryService(root, "hivey").search("what is my blood type", scope="all"))
+
+
+def test_a_close_but_different_fact_does_not_hide_pages(root):
+    svc = MemoryService(root, "hivey")
+    svc.write("wiki/family.md", "# Family\n\nMy wife Ana is 49 years old.\n")
+    r = svc.search("what is my wife's age")
+    assert not r.get("fact_only") and any("Ana" in (h.get("section") or h.get("text", "")) for h in r["hits"])
+
+
+def test_tables_report_true_counts_cuts_and_weak_matches(root, monkeypatch):
+    from agentknowledgehub import service
+    svc = MemoryService(root, "other")
+    svc.table_add("aaa", [{"item": f"x{i}"} for i in range(5)])
+    svc.table_add("contacts", [{"name": "Ana", "phone": "1"}])
+    monkeypatch.setattr(service, "TABLE_SCAN", 3)
+    r = svc.search("show me the aaa table")
+    assert r["tables"][0]["table"] == "aaa" and r["tables"][0]["rows"] == 5 and r["tables_cut"] is True
+    monkeypatch.setattr(service, "TABLE_SCAN", 20000)
+    r = svc.search("what is the name of the tomato disease")
+    assert [t["table"] for t in r["tables"]] == ["contacts"] and r["tables"][0]["weak"] and r["miss"] is True
 
 
 @pytest.mark.parametrize("q", ["how do I open a jar", "what is the name of the tomato disease"])

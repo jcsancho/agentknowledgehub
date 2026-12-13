@@ -152,9 +152,9 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
         or a comma-separated list of agent names. mode: "full" returns passages, each with the heading `section`
         around it; "index" returns short rows with a ref you pass to memory_get. Both also return `facts`: current
         fact values close to the question (your own facts; with a wider scope also those of agents you may read,
-        each with its ns; facts taken from another agent's private page are left out) and `tables`: your own
-        tables whose name, a column or a cell shares a word with the question, with up to 3 matching rows (use
-        table_query for the full answer). miss=true means no passage, fact or table was found.
+        each with its ns) and `tables`: your own tables whose name, a column or a cell shares a word with the
+        question, with up to 3 matching rows (use table_query for the full answer; weak=true: only a column
+        name matched). miss=true means no passage, fact or table (other than a weak one) was found.
         Own scope also returns `cached`: earlier answers to questions close in meaning (use one only if its
         cached_question asks the same thing as yours), and `outdated`: old answers whose source pages changed
         (read changed_pages and check before reusing; each is reported once). A fresh cached answer very close to
