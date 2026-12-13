@@ -211,7 +211,7 @@ Every non-dot folder in the memory folder is treated as an agent's wiki, so keep
 
 | Tool | What it does |
 |---|---|
-| `memory_search` | passages from your wiki (or `scope="all"` / a list of agents you may read), plus matching facts, your matching tables and cached answers; a very close fact or cached answer comes alone |
+| `memory_search` | passages from your wiki (or `scope="all"` / a list of agents you may read), plus matching facts, your matching tables and cached answers; a very close cached answer comes alone, a very close fact with short page rows |
 | `memory_get` | one page or chunk |
 | `memory_write`, `page_patch` | write a page, replace one exact passage |
 | `index_update`, `log_append`, `wiki_check`, `wiki_list`, `wiki_rules` | keep the wiki tidy |

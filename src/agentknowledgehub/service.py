@@ -14,8 +14,8 @@ FleetMemory (fleet.py) is the retrieval and write core. This layer adds:
     and a support count; fact_current returns the newest value and the history, fact_list the current values.
     search also returns current facts close to the question (`facts`): own facts in an own-scope search, facts of
     every agent the caller may read in a wider one, private sources included (user's call, Dec 13; matched by
-    embedding or by the key's last part; no LLM). An own-scope search checks facts before pages: a very close fact comes alone
-    (fact_only), like a very close cached answer; cached=false always searches the pages.
+    embedding or by the key's last part; no LLM). An own-scope search checks facts before pages: with a very close
+    fact it returns short index rows instead of passages (fact_first); cached=false always returns passages.
   - answer cache: after a real search an agent saves (question, answer, source pages); cache_lookup
     finds earlier questions close in meaning and returns their answers with sources. An entry is
     dropped when any source page changed (sha256) or vanished, or when it is older than its TTL.
@@ -75,8 +75,9 @@ FACT_SIM = 0.70          # a current fact this close to the question comes with 
                          # facts x 15 questions: right fact 0.67-0.89, unrelated at most 0.69 ("install" ~ setup folder)
 FACT_NAMED_SIM = 0.55    # ...or this close when every word of the key's last part is in the question ("city" in
                          # user.city: 0.67); "name of the tomato disease" to user.name is 0.48
-FACT_ALONE_SIM = 0.76    # own-scope: a fact this close comes alone, without passages ("how old am I" 0.77,
-                         # "what is my wife's age" 0.74 to user.age must not); cached=false searches the pages too
+FACT_ALONE_SIM = 0.76    # own-scope full search: a fact this close comes first, with index rows instead of
+                         # passages ("how old am I" 0.77). Not reliable alone (wrong facts reach 0.79: "blood type of
+                         # Ana" to user.blood-type), so the rows always come too; cached=false gives passages
 FACT_K = 5               # facts returned with one search
 FACT_SCAN = 20000        # current facts compared per search; `facts_cut` says when there were more
 FACT_VECS: dict = {}     # embedding of each fact text, kept for the process so a search embeds only new facts
@@ -271,14 +272,13 @@ class MemoryService:
                         **self._extras(query, [self.agent]), "miss": False, "asked_before": extra["asked_before"],
                         "note": "a cached answer to a question very close to yours; use it only if its "
                                 "cached_question asks the same thing, else search again with cached=false"}
+        fact_first = False
         if cached and scope == "own" and (query or "").strip():
             more = self._extras(query, [self.agent])
-            if more["facts"] and more["facts"][0]["similarity"] >= FACT_ALONE_SIM:
-                # a saved fact answers it: one line instead of pages of passages
-                return {"mode": mode, "fact_only": True, ("hits" if mode == "full" else "rows"): [], **more,
-                        "miss": False, **extra,
-                        "note": "a saved fact very close to your question; use it if its key is what you asked, "
-                                "else search again with cached=false for passages"}
+            if mode == "full" and more["facts"] and more["facts"][0]["similarity"] >= FACT_ALONE_SIM:
+                # a saved fact likely answers it: send short page rows, not sections, so the reply stays small
+                # but a page about someone else ("blood type of Ana" vs user.blood-type) still shows up
+                mode, fact_first = "index", True
         with LOCK:
             # ask for more than needed, then drop private pages of other agents and superseded rules
             # (fetch again with a bigger pool if filtering left a namespace short)
@@ -320,6 +320,10 @@ class MemoryService:
             more = self._extras(query, r["namespaces"])
         out.update(more)
         out["miss"] = out["miss"] and not more["facts"] and not any(not t.get("weak") for t in more["tables"])
+        if fact_first:
+            out.update({"fact_first": True, "note": "a saved fact very close to your question, with short page rows "
+                        "instead of passages; if the fact is not what you asked (a row may be), memory_get the row's ref "
+                        "or search again with cached=false"})
         return out
 
     def _extras(self, query: str, namespaces: list[str]) -> dict:
@@ -413,10 +417,10 @@ class MemoryService:
             return [], False
         name = lambda key: " ".join(re.split(r"[._/\s-]+", key)).strip()
         texts = [f"{name(k)}: {v[:200]}" for _, k, v, *_ in rows]
+        if len(FACT_VECS) + len(texts) > FACT_VECS_MAX:
+            FACT_VECS.clear()
         new = [t for t in dict.fromkeys(texts) if t not in FACT_VECS]
         if new:
-            if len(FACT_VECS) + len(new) > FACT_VECS_MAX:
-                FACT_VECS.clear()
             FACT_VECS.update(zip(new, embed(new)))
         sims = np.stack([FACT_VECS[t] for t in texts]) @ embed([query.strip()])[0]
         found = []

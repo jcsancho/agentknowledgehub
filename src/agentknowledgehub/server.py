@@ -119,7 +119,8 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
                       "saved facts close to the question (`facts`: key, value, date; e.g. user.age for 'how old am I'), your "
                       "tables that share a word with it (`tables`, with a few matching rows: table_query for the rest), and any earlier "
                       "cached answer to the same question (use one only if its cached_question asks the same thing); a very close fresh "
-                      "one comes alone (cache_only), and so does a very close fact (fact_only); if either is not what you asked, search again with cached=false. If the passages do not "
+                      "one comes alone (cache_only); if it is not what you asked, search again with cached=false. With a very close fact the "
+                      "passages come as short rows (fact_first): check the fact is about what you asked, else memory_get a row's ref. If the passages do not "
                       "answer, rest only on a note marked unchecked or unverified, disagree, or do not name what was asked, read the pages "
                       "they point to with memory_get, and only then your wiki directly. cache_save an answer only when the search said "
                       "asked_before=true (a question that comes back) and you answered with confidence from passages or pages; never "
@@ -158,8 +159,10 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
         Own scope also returns `cached`: earlier answers to questions close in meaning (use one only if its
         cached_question asks the same thing as yours), and `outdated`: old answers whose source pages changed
         (read changed_pages and check before reusing; each is reported once). A fresh cached answer very close to
-        your question comes alone (cache_only=true, no passages), and so does a saved fact very close to it
-        (fact_only=true, own scope); if it is not what you asked, call again with cached=false to search the pages. Own scope also returns `asked_before`: true when you
+        your question comes alone (cache_only=true, no passages); if it is not what you asked, call again with
+        cached=false. With a saved fact very close to it (own scope, full mode) you get the fact and short index
+        rows instead of passages (fact_first=true); cached=false gives passages. facts_cut / tables_cut: there were
+        more facts or rows than one search compares. Own scope also returns `asked_before`: true when you
         asked a question this close between 30 minutes and 30 days ago; only then is the answer worth a cache_save. A hit with `same_section_as: i` lies
         inside hit i's section. vectors_building: that index still answers partly by keyword."""
         sc = scope if scope in ("own", "all") else [s.strip() for s in scope.split(",") if s.strip()]

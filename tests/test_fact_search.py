@@ -85,9 +85,10 @@ def test_strong_fact_comes_alone_and_cached_false_searches_pages(root):
     svc = MemoryService(root, "hivey")
     svc.write("wiki/notes/me.md", "# Me\n\nI have been gardening for twenty years and I am old enough to vote.\n")
     alone = svc.search("how old am I")
-    assert alone.get("fact_only") and alone["hits"] == [] and alone["facts"][0]["value"] == "54"
+    assert alone.get("fact_first") and "hits" not in alone and alone["facts"][0]["value"] == "54"
+    assert {r["page"] for r in alone["rows"]} >= {"wiki/notes/me.md"} and len(str(alone)) < 3000
     full = svc.search("how old am I", cached=False)
-    assert not full.get("fact_only") and full["hits"] and full["facts"][0]["key"] == "user.age"
+    assert not full.get("fact_first") and full["hits"] and full["facts"][0]["key"] == "user.age"
 
 
 def test_facts_from_private_pages_are_shared_with_readers(root):
@@ -101,7 +102,11 @@ def test_a_close_but_different_fact_does_not_hide_pages(root):
     svc = MemoryService(root, "hivey")
     svc.write("wiki/family.md", "# Family\n\nMy wife Ana is 49 years old.\n")
     r = svc.search("what is my wife's age")
-    assert not r.get("fact_only") and any("Ana" in (h.get("section") or h.get("text", "")) for h in r["hits"])
+    assert not r.get("fact_first") and any("Ana" in (h.get("section") or h.get("text", "")) for h in r["hits"])
+    svc.fact_record("user.blood-type", "AB negative", "chat", "2026-12-01")
+    svc.write("wiki/ana.md", "# Ana\n\nAna's blood type is O positive.\n")
+    r = svc.search("blood type of Ana")                         # a wrong fact close enough: the page still shows
+    assert any(x["page"] == "wiki/ana.md" for x in r.get("rows", r.get("hits", [])))
 
 
 def test_tables_report_true_counts_cuts_and_weak_matches(root, monkeypatch):
@@ -160,3 +165,14 @@ def test_tables_are_searched_too(root):
     assert svc.search("which proteins are kinases")["tables"][0]["table"] == "proteins"
     assert svc.search("tomatoes water")["tables"] == []
     assert MemoryService(root, "other").search("what phase is KRAS in")["tables"] == []   # own tables only
+
+
+def test_vector_cache_overflow_keeps_every_fact(root, monkeypatch):
+    from agentknowledgehub import service
+    monkeypatch.setattr(service, "FACT_VECS", {})
+    monkeypatch.setattr(service, "FACT_VECS_MAX", 3)
+    svc = MemoryService(root, "hivey")
+    svc._fact_hits("how old am I", ["hivey"])
+    svc.fact_record("user.city", "Lisbon", "chat", "2026-12-01")
+    facts, _ = svc._fact_hits("how old am I", ["hivey"])
+    assert facts and facts[0]["key"] == "user.age"
