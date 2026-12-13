@@ -259,6 +259,16 @@ def test_facts_keep_history_support_and_late_old_values(server):
     assert miss["miss"] is True
 
 
+def test_fact_list_and_facts_in_search_over_the_wire(server):
+    async def go(s):
+        await c.call(s, "fact_record", key="user.age", value="54", source="chat", as_of="2026-12-13")
+        return (await c.call(s, "fact_list", prefix="user."),
+                await c.call(s, "memory_search", query="how old am I", cached=False))
+    listed, found = run(as_agent(server, "beta", go))
+    assert [(f["key"], f["value"]) for f in listed["facts"]] == [("user.age", "54")]
+    assert [(f["ns"], f["key"], f["value"]) for f in found["facts"]] == [("beta", "user.age", "54")]
+
+
 def test_fact_windows_never_overlap_and_dates_are_real(server):
     async def go(s):
         f = lambda v, d: c.call(s, "fact_record", key="wren.size", value=v, source="s.md", as_of=d)

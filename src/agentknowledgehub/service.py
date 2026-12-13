@@ -11,7 +11,9 @@ FleetMemory (fleet.py) is the retrieval and write core. This layer adds:
     `supersedes` closes the old rule (valid_to + superseded_by) and rewrites only its front matter.
     Superseded rules are hidden from search unless asked for. Nothing is deleted.
   - facts with history and support: fact_record keeps every value with its dates, evidence quotes
-    and a support count; fact_current returns the newest value and the history.
+    and a support count; fact_current returns the newest value and the history, fact_list the current values.
+    search also returns current facts close to the question (`facts`): own facts in an own-scope search, facts of
+    every agent the caller may read in a wider one (matched by embedding or by the key's last part; no LLM).
   - answer cache: after a real search an agent saves (question, answer, source pages); cache_lookup
     finds earlier questions close in meaning and returns their answers with sources. An entry is
     dropped when any source page changed (sha256) or vanished, or when it is older than its TTL.
@@ -66,6 +68,10 @@ ASKED_SIM = 0.85         # a question this close to an earlier one counts as ask
 ASKED_DAYS = 30          # how long the question log remembers; it holds no answers, so nothing in it goes stale
 ASKED_MAX = 2000         # rows kept per agent, newest first
 ASKED_GAP_MIN = 30       # an earlier ask counts only if it is at least this old: repeats inside one task don't
+FACT_SIM = 0.60          # a current fact this close to the question comes with a search. Dec 13 check: age
+                         # questions 0.74-0.78 to "user age: 54", unrelated questions at most 0.63 to any fact
+FACT_K = 5               # facts returned with one search
+FACT_SCAN = 2000         # newest current facts compared per search
 TABLE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 COLUMN_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_ .-]{0,63}")
 TABLE_MAX_ROWS = 500      # rows per table_add call
@@ -249,7 +255,7 @@ class MemoryService:
             if top and top["similarity"] >= CACHE_ALONE_SIM and not extra.get("outdated"):
                 # a strong, fresh hit: send it alone so a repeat costs one small result, not 16,000 characters
                 return {"mode": mode, "cache_only": True, "cached": [top], ("hits" if mode == "full" else "rows"): [],
-                        "miss": False, "asked_before": extra["asked_before"],
+                        "facts": self._fact_hits(query, [self.agent]), "miss": False, "asked_before": extra["asked_before"],
                         "note": "a cached answer to a question very close to yours; use it only if its "
                                 "cached_question asks the same thing, else search again with cached=false"}
         with LOCK:
@@ -275,6 +281,7 @@ class MemoryService:
                 short = [ns for ns in r["namespaces"] if count.get(ns, 0) < per_ns_cap and raw.get(ns, 0) >= fetched]
                 if not short:
                     break
+            facts = self._fact_hits(query, r["namespaces"])
             if mode == "index":
                 rows = []
                 for h in kept:
@@ -282,12 +289,37 @@ class MemoryService:
                     rows.append({"ref": f"{h['ns']}:{h['page']}#{cid}", "ns": h["ns"], "page": h["page"],
                                  "title": h["title"], "snippet": " ".join(h["text"].split())[:SNIPPET],
                                  "score": h["score"]})
-                return {"mode": "index", "rows": rows, "namespaces": r["namespaces"], "ms": r["ms"],
-                        "miss": not rows, **extra, **self._building(r)}
+                return {"mode": "index", "rows": rows, "facts": facts, "namespaces": r["namespaces"], "ms": r["ms"],
+                        "miss": not rows and not facts, **extra, **self._building(r)}
             if sections:
                 self._add_sections(kept)
-            return {"mode": "full", "hits": kept, "namespaces": r["namespaces"], "ms": r["ms"], "miss": not kept,
-                    **extra, **self._building(r)}
+            return {"mode": "full", "hits": kept, "facts": facts, "namespaces": r["namespaces"], "ms": r["ms"],
+                    "miss": not kept and not facts, **extra, **self._building(r)}
+
+    def _fact_hits(self, query: str, namespaces: list[str]) -> list[dict]:
+        """Current facts of these namespaces close to the question: by embedding ("user age: 54" for "how old am
+        I") or because a word of the key's last part is in the question ("city" in user.city). Best first."""
+        words = set(re.findall(r"\w+", (query or "").lower()))
+        if not words or not namespaces:
+            return []
+        con = self._db()
+        try:
+            rows = con.execute(f"select ns, key, value, as_of, support from fact where valid_to is null and ns in "
+                               f"({','.join('?' * len(namespaces))}) order by as_of desc, id desc limit ?",
+                               (*namespaces, FACT_SCAN)).fetchall()
+        finally:
+            con.close()
+        if not rows:                                  # no facts: the embedding model is not loaded
+            return []
+        name = lambda key: " ".join(re.split(r"[._/\s-]+", key)).strip()
+        sims = embed([f"{name(k)}: {v[:200]}" for _, k, v, _, _ in rows]) @ embed([query.strip()])[0]
+        found = []
+        for sim, (ns, k, v, a, sup) in zip(sims, rows):
+            named = any(len(w) >= 3 and w in words for w in re.split(r"[_/\s-]+", k.lower().rsplit(".", 1)[-1]))
+            if sim >= FACT_SIM or named:
+                found.append({"ns": ns, "key": k, "value": v, "as_of": a, "support": sup,
+                              "similarity": round(float(sim), 3)})
+        return sorted(found, key=lambda f: -f["similarity"])[:FACT_K]
 
     @staticmethod
     def _building(r: dict) -> dict:
@@ -1166,6 +1198,17 @@ class MemoryService:
         hist = [{"value": v, "as_of": a, "valid_to": t, "support": s, "evidence": json.loads(e)} for v, a, t, s, e in rows]
         current = next((h for h in hist if h["valid_to"] is None), None)
         return {"key": key, "current": current, "history": hist, "miss": current is None}
+
+    def fact_list(self, prefix: str = "", limit: int = 500) -> dict:
+        """Your facts' current values, by key; prefix (e.g. "user.") keeps keys that start with it."""
+        limit = max(1, min(limit, 2000))
+        con = self._db()
+        rows = con.execute("select key, value, as_of, support from fact where ns = ? and valid_to is null "
+                           "and substr(key, 1, ?) = ? order by key limit ?",
+                           (self.agent, len(prefix), prefix, limit + 1)).fetchall()
+        con.close()
+        out = [{"key": k, "value": v, "as_of": a, "support": s} for k, v, a, s in rows]
+        return {"facts": out[:limit], "more": len(out) > limit}
 
     # ---------- persona and soul (read-only files written by the offline builder) ----------
     def _persona_file(self, *parts: str) -> dict:

@@ -14,11 +14,13 @@ and defaults only, never as evidence. If the profile files are still the empty t
 once where they are (`<memory folder>/.persona/`) so they can fill them in.
 
 ## Answering a question
-1. `memory_search` first. It returns passages and any earlier cached answer to a question close in meaning.
+1. `memory_search` first. It returns passages, saved facts close to the question (`facts`, e.g. `user.age`
+   for "how old am I") and any earlier cached answer to a question close in meaning.
    Use a cached answer only if its `cached_question` asks the same thing; otherwise search again with
    `cached=false`.
 2. If the passages don't settle it, read the pages they point to with `memory_get`.
-3. For a dated value ("the current X", "as of"), check `fact_current` with the fact key.
+3. For a dated value ("the current X", "as of"), check `fact_current` with the fact key; `fact_list` shows
+   which keys exist.
 4. Only when `memory_search` returned `asked_before: true` (the question came back) and you answered with
    confidence from passages or pages, `cache_save` the question, answer and pages. Don't cache one-off questions, "not found" answers, answers taken from the cache, or answers resting on an unchecked note.
 

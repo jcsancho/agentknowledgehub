@@ -10,7 +10,7 @@ rules, and a short profile of you. No cloud, no account, no API key, and the ser
 - **Hybrid search.** SQLite FTS5 keyword search plus local `bge-small-en-v1.5` embeddings (fastembed, CPU).
   Results come back as passages with their section heading.
 - **Facts with history.** `fact_record` keeps every dated value; `fact_current` returns the newest with its
-  source, quote and support count.
+  source, quote and support count. `memory_search` returns the facts close to a question, and `fact_list` lists them.
 - **Answer cache.** Earlier answers to questions close in meaning come back with their source pages, and are
   dropped automatically when a source page changes. Only questions that come back are cached: a search says
   `asked_before: true` when the agent asked something this close between 30 minutes and 30 days ago
@@ -211,12 +211,12 @@ Every non-dot folder in the memory folder is treated as an agent's wiki, so keep
 
 | Tool | What it does |
 |---|---|
-| `memory_search` | passages from your wiki (or `scope="all"` / a list of agents you may read), plus cached answers |
+| `memory_search` | passages from your wiki (or `scope="all"` / a list of agents you may read), plus matching facts and cached answers |
 | `memory_get` | one page or chunk |
 | `memory_write`, `page_patch` | write a page, replace one exact passage |
 | `index_update`, `log_append`, `wiki_check`, `wiki_list`, `wiki_rules` | keep the wiki tidy |
 | `source_add`, `source_list`, `source_get` | file immutable sources in `raw/` |
-| `fact_record`, `fact_current` | dated facts with history |
+| `fact_record`, `fact_current`, `fact_list` | dated facts with history; list the keys you have |
 | `cache_lookup`, `cache_save` | the answer cache |
 | `table_add`, `table_query`, `table_list`, `table_remove` | tables of rows you filter and sort (a catalogue) |
 | `rule_add`, `rule_list` | standing rules with validity windows |

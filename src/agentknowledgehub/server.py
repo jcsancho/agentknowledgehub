@@ -115,7 +115,8 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
                                       required_scopes=[SCOPE], validate_token_resource=False))
     mcp = MCPServer(
         "agentknowledgehub",
-        instructions=("Your agent's memory. At the start of a session call persona_get (who the user is) and soul_get (who you are). For a question, call memory_search first: it returns passages with their sections and any earlier "
+        instructions=("Your agent's memory. At the start of a session call persona_get (who the user is) and soul_get (who you are). For a question, call memory_search first: it returns passages with their sections, "
+                      "saved facts close to the question (`facts`: key, value, date; e.g. user.age for 'how old am I'), and any earlier "
                       "cached answer to the same question (use one only if its cached_question asks the same thing); a very close fresh "
                       "one comes alone (cache_only), and if it asks something else, search again with cached=false. If the passages do not "
                       "answer, rest only on a note marked unchecked or unverified, disagree, or do not name what was asked, read the pages "
@@ -148,7 +149,9 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
                       include_superseded: bool = False, cached: bool = True) -> dict:
         """Search memory. scope: "own" (default, your wiki), "all" (every wiki you may read, 3 hits each),
         or a comma-separated list of agent names. mode: "full" returns passages, each with the heading `section`
-        around it; "index" returns short rows with a ref you pass to memory_get. miss=true means nothing was found.
+        around it; "index" returns short rows with a ref you pass to memory_get. Both also return `facts`: current
+        fact values close to the question (your own facts; with a wider scope also those of agents you may read,
+        each with its ns). miss=true means no passage and no fact was found.
         Own scope also returns `cached`: earlier answers to questions close in meaning (use one only if its
         cached_question asks the same thing as yours), and `outdated`: old answers whose source pages changed
         (read changed_pages and check before reusing; each is reported once). A fresh cached answer very close to
@@ -217,9 +220,17 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
 
     @mcp.tool()
     def fact_current(key: str) -> dict:
-        """The current value of a fact key, its date, support count and history."""
+        """The current value of a fact key (exact, e.g. "user.age"), its date, support count and history.
+        memory_search already returns facts close to a question; fact_list shows which keys exist."""
         with refusals():
             return svc().fact_current(key)
+
+    @mcp.tool()
+    def fact_list(prefix: str = "", limit: int = 500) -> dict:
+        """Your facts' keys with their current values and dates, sorted by key. prefix (e.g. "user.") keeps
+        keys that start with it; `more` is true when limit (max 2000) cut the list."""
+        with refusals():
+            return svc().fact_list(prefix, limit)
 
     @mcp.tool()
     def table_add(table: str, rows: list[dict], key: str | None = None) -> dict:
