@@ -13,7 +13,9 @@ FleetMemory (fleet.py) is the retrieval and write core. This layer adds:
   - facts with history and support: fact_record keeps every value with its dates, evidence quotes
     and a support count; fact_current returns the newest value and the history, fact_list the current values.
     search also returns current facts close to the question (`facts`): own facts in an own-scope search, facts of
-    every agent the caller may read in a wider one (matched by embedding or by the key's last part; no LLM).
+    every agent the caller may read in a wider one, except those taken from a private page (matched by embedding
+    or by the key's last part; no LLM). An own-scope search checks facts before pages: a very close fact comes alone
+    (fact_only), like a very close cached answer; cached=false always searches the pages.
   - answer cache: after a real search an agent saves (question, answer, source pages); cache_lookup
     finds earlier questions close in meaning and returns their answers with sources. An entry is
     dropped when any source page changed (sha256) or vanished, or when it is older than its TTL.
@@ -22,7 +24,8 @@ FleetMemory (fleet.py) is the retrieval and write core. This layer adds:
     its text) and returns asked_before=true when the same agent asked something this close within ASKED_DAYS,
     at least ASKED_GAP_MIN minutes earlier (searching again inside one task is not a question coming back).
   - tables: rows of a catalogue (e.g. proteins: name, target, phase) an agent adds, filters and sorts; per agent,
-    never searched by meaning, carried in a full export. An optional key column, fixed when the table is made,
+    carried in a full export. search names the caller's own tables that share a word with the question (name,
+    column or cell) with a few matching rows, as a pointer to table_query; never by meaning. An optional key column, fixed when the table is made,
     turns a repeat row into an update.
   - profile: persona_get serves <root>/.persona/user/PERSONA.md and SOUL.md (the same for every agent),
     soul_get the caller's own <root>/.persona/agents/<agent>/SOUL.md. The user edits these files by hand;
@@ -68,10 +71,20 @@ ASKED_SIM = 0.85         # a question this close to an earlier one counts as ask
 ASKED_DAYS = 30          # how long the question log remembers; it holds no answers, so nothing in it goes stale
 ASKED_MAX = 2000         # rows kept per agent, newest first
 ASKED_GAP_MIN = 30       # an earlier ask counts only if it is at least this old: repeats inside one task don't
-FACT_SIM = 0.60          # a current fact this close to the question comes with a search. Dec 13 check: age
-                         # questions 0.74-0.78 to "user age: 54", unrelated questions at most 0.63 to any fact
+FACT_SIM = 0.70          # a current fact this close to the question comes with a search. Dec 13 check on 8
+                         # facts x 15 questions: right fact 0.67-0.89, unrelated at most 0.69 ("install" ~ setup folder)
+FACT_NAMED_SIM = 0.55    # ...or this close when every word of the key's last part is in the question ("city" in
+                         # user.city: 0.67); "name of the tomato disease" to user.name is 0.48
+FACT_ALONE_SIM = 0.74    # own-scope: a fact this close comes alone, without passages ("how old am I" 0.77,
+                         # unrelated at most 0.69); cached=false always searches the pages too
 FACT_K = 5               # facts returned with one search
-FACT_SCAN = 2000         # newest current facts compared per search
+FACT_SCAN = 20000        # current facts compared per search; `facts_cut` says when there were more
+FACT_VECS: dict = {}     # embedding of each fact text, kept for the process so a search embeds only new facts
+FACT_VECS_MAX = 50000
+TABLE_K = 3              # tables, and matching rows per table, returned with an own-scope search
+TABLE_SCAN = 20000       # rows looked at per search
+STOP = frozenset("the and are was were what which who whom how why when where does did has have had for from "
+                 "with this that these those many much any some all into about there their your you mine".split())
 TABLE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 COLUMN_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_ .-]{0,63}")
 TABLE_MAX_ROWS = 500      # rows per table_add call
@@ -239,7 +252,7 @@ class MemoryService:
         source pages changed, the old answer with the changed pages to check (never as an answer)."""
         if mode not in ("full", "index"):
             raise ValueError("mode is 'full' or 'index'")
-        extra = {}
+        extra, more = {}, None
         if scope == "own" and (query or "").strip():
             try:                                      # tells the agent whether this answer is worth a cache_save
                 extra["asked_before"] = self._seen_before(query)
@@ -255,9 +268,17 @@ class MemoryService:
             if top and top["similarity"] >= CACHE_ALONE_SIM and not extra.get("outdated"):
                 # a strong, fresh hit: send it alone so a repeat costs one small result, not 16,000 characters
                 return {"mode": mode, "cache_only": True, "cached": [top], ("hits" if mode == "full" else "rows"): [],
-                        "facts": self._fact_hits(query, [self.agent]), "miss": False, "asked_before": extra["asked_before"],
+                        **self._extras(query, [self.agent]), "miss": False, "asked_before": extra["asked_before"],
                         "note": "a cached answer to a question very close to yours; use it only if its "
                                 "cached_question asks the same thing, else search again with cached=false"}
+        if cached and scope == "own" and (query or "").strip():
+            more = self._extras(query, [self.agent])
+            if more["facts"] and more["facts"][0]["similarity"] >= FACT_ALONE_SIM:
+                # a saved fact answers it: one line instead of pages of passages
+                return {"mode": mode, "fact_only": True, ("hits" if mode == "full" else "rows"): [], **more,
+                        "miss": False, **extra,
+                        "note": "a saved fact very close to your question; use it if its key is what you asked, "
+                                "else search again with cached=false for passages"}
         with LOCK:
             # ask for more than needed, then drop private pages of other agents and superseded rules
             # (fetch again with a bigger pool if filtering left a namespace short)
@@ -281,7 +302,6 @@ class MemoryService:
                 short = [ns for ns in r["namespaces"] if count.get(ns, 0) < per_ns_cap and raw.get(ns, 0) >= fetched]
                 if not short:
                     break
-            facts = self._fact_hits(query, r["namespaces"])
             if mode == "index":
                 rows = []
                 for h in kept:
@@ -289,37 +309,134 @@ class MemoryService:
                     rows.append({"ref": f"{h['ns']}:{h['page']}#{cid}", "ns": h["ns"], "page": h["page"],
                                  "title": h["title"], "snippet": " ".join(h["text"].split())[:SNIPPET],
                                  "score": h["score"]})
-                return {"mode": "index", "rows": rows, "facts": facts, "namespaces": r["namespaces"], "ms": r["ms"],
-                        "miss": not rows and not facts, **extra, **self._building(r)}
-            if sections:
-                self._add_sections(kept)
-            return {"mode": "full", "hits": kept, "facts": facts, "namespaces": r["namespaces"], "ms": r["ms"],
-                    "miss": not kept and not facts, **extra, **self._building(r)}
+                out = {"mode": "index", "rows": rows, "namespaces": r["namespaces"], "ms": r["ms"],
+                       "miss": not rows, **extra, **self._building(r)}
+            else:
+                if sections:
+                    self._add_sections(kept)
+                out = {"mode": "full", "hits": kept, "namespaces": r["namespaces"], "ms": r["ms"], "miss": not kept,
+                       **extra, **self._building(r)}
+        if more is None:                                  # outside the lock: may embed new facts
+            more = self._extras(query, r["namespaces"])
+        out.update(more)
+        out["miss"] = out["miss"] and not more["facts"] and not more["tables"]
+        return out
 
-    def _fact_hits(self, query: str, namespaces: list[str]) -> list[dict]:
-        """Current facts of these namespaces close to the question: by embedding ("user age: 54" for "how old am
-        I") or because a word of the key's last part is in the question ("city" in user.city). Best first."""
-        words = set(re.findall(r"\w+", (query or "").lower()))
-        if not words or not namespaces:
+    def _extras(self, query: str, namespaces: list[str]) -> dict:
+        """Facts and own tables matching the question. A bonus like the cache: an error here never fails a search."""
+        out = {"facts": [], "tables": []}
+        try:
+            out["facts"], cut = self._fact_hits(query, namespaces)
+            if cut:
+                out["facts_cut"] = True
+        except Exception as e:
+            out["fact_error"] = f"{type(e).__name__}: {e}"[:200]
+        try:
+            out["tables"] = self._table_hits(query)
+        except Exception as e:
+            out["table_error"] = f"{type(e).__name__}: {e}"[:200]
+        return out
+
+    @staticmethod
+    def _words(text: str) -> set[str]:
+        """Content words, plural 's' dropped: 'Which proteins target KRAS?' -> {protein, target, kras}."""
+        ws = {w for w in re.findall(r"\w+", (text or "").lower()) if len(w) >= 3 and w not in STOP}
+        return {w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in ws}
+
+    def _table_hits(self, query: str) -> list[dict]:
+        """Own tables whose name, a column or a cell shares a content word with the question, with up to TABLE_K
+        rows whose cells hold such a word. A pointer: table_query gives the full answer."""
+        words = self._words(query)
+        if not words:
             return []
         con = self._db()
         try:
-            rows = con.execute(f"select ns, key, value, as_of, support from fact where valid_to is null and ns in "
-                               f"({','.join('?' * len(namespaces))}) order by as_of desc, id desc limit ?",
-                               (*namespaces, FACT_SCAN)).fetchall()
+            tabs = [t for (t,) in con.execute("select tbl from rtable where ns = ? order by tbl", (self.agent,))]
+            data = con.execute("select tbl, data from record where ns = ? order by tbl, id limit ?",
+                               (self.agent, TABLE_SCAN)).fetchall()
         finally:
             con.close()
+        found = {}
+        for t in tabs:
+            found[t] = {"table": t, "rows": 0, "columns": {}, "matching_rows": [], "score": 0,
+                        "name": bool(self._words(t.replace("_", " ").replace("-", " ")) & words)}
+        for t, d in data:
+            f = found.get(t)
+            if f is None:
+                continue
+            row = json.loads(d)
+            f["rows"] += 1
+            for c in row:
+                f["columns"][c] = f["columns"].get(c, 0) + 1
+            cells = set().union(*(self._words(str(v)) for v in row.values() if v is not None)) if row else set()
+            hit = len(cells & words)
+            if hit:
+                f["score"] += hit
+                if len(f["matching_rows"]) < TABLE_K:
+                    f["matching_rows"].append(row)
+        out = []
+        for f in found.values():
+            cols = [c for c in f["columns"] if self._words(c.replace("_", " ")) & words]
+            if not (f["name"] or cols or f["matching_rows"]):
+                continue
+            out.append({"table": f["table"], "rows": f["rows"], "matched_columns": cols,
+                        "columns": sorted(f["columns"], key=lambda c: (-f["columns"][c], c))[:TABLE_MAX_COLS],
+                        "matching_rows": f["matching_rows"],
+                        "rank": (f["name"] + bool(cols), f["score"])})
+        out.sort(key=lambda x: x["rank"], reverse=True)
+        for x in out:
+            del x["rank"]
+        return out[:TABLE_K]
+
+    def _fact_private(self, ns: str, evidence: str) -> bool:
+        """A fact taken from a private page of its agent (any source naming one) stays with that agent."""
+        for e in json.loads(evidence or "[]"):
+            src = str(e.get("source", "")).strip().split("#")[0]
+            src = src.split(":", 1)[1] if src.startswith(ns + ":") else src
+            if not src.endswith(".md"):
+                continue
+            rel = src if src.startswith("wiki/") else "wiki/" + src.lstrip("/")
+            if self._private(ns, rel, self._page_text(ns, rel)):
+                return True
+        return False
+
+    def _fact_hits(self, query: str, namespaces: list[str]) -> tuple[list[dict], bool]:
+        """Current facts of these namespaces close to the question, best first, and whether FACT_SCAN cut them:
+        close in meaning ("user age: 54" for "how old am I"), or a little less close when every word of the key's
+        last part is in the question ("city" for user.city, "blood type" for user.blood-type). Other agents' facts
+        taken from their private pages are left out. Fact embeddings are kept in FACT_VECS, so a search embeds only facts it has not seen."""
+        words = set(re.findall(r"\w+", (query or "").lower()))
+        if not words or not namespaces:
+            return [], False
+        con = self._db()
+        try:
+            rows = con.execute(f"select ns, key, value, as_of, support, evidence from fact where valid_to is null "
+                               f"and ns in ({','.join('?' * len(namespaces))}) order by as_of desc, id desc limit ?",
+                               (*namespaces, FACT_SCAN + 1)).fetchall()
+        finally:
+            con.close()
+        cut = len(rows) > FACT_SCAN
+        rows = rows[:FACT_SCAN]
         if not rows:                                  # no facts: the embedding model is not loaded
-            return []
+            return [], False
         name = lambda key: " ".join(re.split(r"[._/\s-]+", key)).strip()
-        sims = embed([f"{name(k)}: {v[:200]}" for _, k, v, _, _ in rows]) @ embed([query.strip()])[0]
+        texts = [f"{name(k)}: {v[:200]}" for _, k, v, *_ in rows]
+        new = [t for t in dict.fromkeys(texts) if t not in FACT_VECS]
+        if new:
+            if len(FACT_VECS) + len(new) > FACT_VECS_MAX:
+                FACT_VECS.clear()
+            FACT_VECS.update(zip(new, embed(new)))
+        sims = np.stack([FACT_VECS[t] for t in texts]) @ embed([query.strip()])[0]
         found = []
-        for sim, (ns, k, v, a, sup) in zip(sims, rows):
-            named = any(len(w) >= 3 and w in words for w in re.split(r"[_/\s-]+", k.lower().rsplit(".", 1)[-1]))
-            if sim >= FACT_SIM or named:
-                found.append({"ns": ns, "key": k, "value": v, "as_of": a, "support": sup,
-                              "similarity": round(float(sim), 3)})
-        return sorted(found, key=lambda f: -f["similarity"])[:FACT_K]
+        for sim, (ns, k, v, a, sup, ev) in zip(sims, rows):
+            part = [w for w in re.split(r"[_/\s-]+", k.lower().rsplit(".", 1)[-1]) if w]
+            named = bool(part) and all(w in words for w in part) and len("".join(part)) >= 3
+            if sim < FACT_SIM and not (named and sim >= FACT_NAMED_SIM):
+                continue
+            if ns != self.agent and self._fact_private(ns, ev):
+                continue
+            found.append({"ns": ns, "key": k, "value": v, "as_of": a, "support": sup, "similarity": round(float(sim), 3)})
+        return sorted(found, key=lambda f: -f["similarity"])[:FACT_K], cut
 
     @staticmethod
     def _building(r: dict) -> dict:

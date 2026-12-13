@@ -79,3 +79,69 @@ def test_fact_list(root):
     assert [(f["key"], f["value"]) for f in r["facts"]] == [("setup.agents-folder", "~/agents"), ("user.age", "54")]
     assert [f["key"] for f in svc.fact_list("user.")["facts"]] == ["user.age"]
     assert svc.fact_list("nope.")["facts"] == []
+
+
+def test_strong_fact_comes_alone_and_cached_false_searches_pages(root):
+    svc = MemoryService(root, "hivey")
+    svc.write("wiki/notes/me.md", "# Me\n\nI have been gardening for twenty years and I am old enough to vote.\n")
+    alone = svc.search("how old am I")
+    assert alone.get("fact_only") and alone["hits"] == [] and alone["facts"][0]["value"] == "54"
+    full = svc.search("how old am I", cached=False)
+    assert not full.get("fact_only") and full["hits"] and full["facts"][0]["key"] == "user.age"
+
+
+def test_fact_from_a_private_page_stays_with_its_agent(root):
+    other = MemoryService(root, "other")
+    other.write("wiki/health.md", "---\nprivate: true\n---\n# Health\n\nBlood type AB negative.\n")
+    other.fact_record("user.blood-type", "AB negative", "wiki/health.md", "2026-12-01")
+    other.write("wiki/private/pay.md", "# Pay\n\n99000\n")
+    other.fact_record("user.salary", "99000", "other:wiki/private/pay.md", "2026-12-01")
+    me = MemoryService(root, "hivey")
+    for q in ("what is my blood type", "what is my salary"):
+        assert not any(ns == "other" for ns, _ in keys(me.search(q, scope="all"))), q
+    assert ("other", "user.blood-type") in keys(other.search("what is my blood type", cached=False))
+
+
+@pytest.mark.parametrize("q", ["how do I open a jar", "what is the name of the tomato disease"])
+def test_loose_matches_are_left_out(root, q):
+    svc = MemoryService(root, "other")
+    svc.fact_record("project.open-tasks", "3", "chat", "2026-12-01")
+    svc.fact_record("user.name", "Jose", "chat", "2026-12-01")
+    r = svc.search(q)
+    assert r["facts"] == [] and r["miss"] is True
+
+
+def test_fact_errors_never_fail_a_search(root, monkeypatch):
+    from agentknowledgehub import service
+    monkeypatch.setattr(service, "FACT_VECS", {})
+    monkeypatch.setattr(service, "embed", lambda t: (_ for _ in ()).throw(RuntimeError("no model")))
+    r = MemoryService(root, "hivey").search("tomatoes water")
+    assert r["hits"] and r["facts"] == [] and "no model" in r["fact_error"]
+
+
+def test_fact_vectors_are_reused_and_a_cut_is_reported(root, monkeypatch):
+    from agentknowledgehub import service
+    calls = []
+    real = service.embed
+    monkeypatch.setattr(service, "FACT_VECS", {})
+    monkeypatch.setattr(service, "embed", lambda t: calls.append(len(t)) or real(t))
+    svc = MemoryService(root, "hivey")
+    svc._fact_hits("how old am I", ["hivey"])
+    n = sum(calls)
+    svc._fact_hits("how old am I", ["hivey"])
+    assert sum(calls) - n == 1                                  # only the question, facts come from memory
+    monkeypatch.setattr(service, "FACT_SCAN", 1)
+    assert svc._fact_hits("how old am I", ["hivey"])[1] is True
+
+
+def test_tables_are_searched_too(root):
+    svc = MemoryService(root, "hivey")
+    svc.table_add("proteins", [{"name": "KRAS", "target": "GTPase", "phase": 2},
+                               {"name": "EGFR", "target": "kinase", "phase": 1}], key="name")
+    r = svc.search("what phase is KRAS in")
+    t = r["tables"][0]
+    assert t["table"] == "proteins" and t["rows"] == 2 and t["matched_columns"] == ["phase"]
+    assert [x["name"] for x in t["matching_rows"]] == ["KRAS"] and r["miss"] is False
+    assert svc.search("which proteins are kinases")["tables"][0]["table"] == "proteins"
+    assert svc.search("tomatoes water")["tables"] == []
+    assert MemoryService(root, "other").search("what phase is KRAS in")["tables"] == []   # own tables only

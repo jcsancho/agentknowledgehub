@@ -211,7 +211,7 @@ Every non-dot folder in the memory folder is treated as an agent's wiki, so keep
 
 | Tool | What it does |
 |---|---|
-| `memory_search` | passages from your wiki (or `scope="all"` / a list of agents you may read), plus matching facts and cached answers |
+| `memory_search` | passages from your wiki (or `scope="all"` / a list of agents you may read), plus matching facts, your matching tables and cached answers; a very close fact or cached answer comes alone |
 | `memory_get` | one page or chunk |
 | `memory_write`, `page_patch` | write a page, replace one exact passage |
 | `index_update`, `log_append`, `wiki_check`, `wiki_list`, `wiki_rules` | keep the wiki tidy |
@@ -236,6 +236,8 @@ Prompt: `ingest` (step-by-step recipe for adding a document).
 Save this as `~/.agentknowledgehub/.index/acl.json`. Wikis not listed are closed to other agents (the default).
 `"*"` means every agent. Changes apply on the next call, with no restart. Pages under `wiki/private/` or with
 `private: true` in their front matter stay hidden from other agents even when the wiki is readable.
+`read` also lets an agent see that wiki's current facts in a `scope="all"` search, except facts whose source is
+one of those private pages. Tables are never shared.
 
 **Security note.** In stdio mode (the default) the agent name comes from the client's config, so any process
 that can start the server can pick any name: the ACL keeps agents from wandering into each other's notes, but

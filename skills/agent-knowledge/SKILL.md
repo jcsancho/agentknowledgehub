@@ -15,7 +15,9 @@ once where they are (`<memory folder>/.persona/`) so they can fill them in.
 
 ## Answering a question
 1. `memory_search` first. It returns passages, saved facts close to the question (`facts`, e.g. `user.age`
-   for "how old am I") and any earlier cached answer to a question close in meaning.
+   for "how old am I"), your tables that share a word with it (`tables`, a few rows: `table_query` for the
+   rest) and any earlier cached answer to a question close in meaning. A very close fact comes alone
+   (`fact_only`); if it isn't what you asked, search again with `cached=false`.
    Use a cached answer only if its `cached_question` asks the same thing; otherwise search again with
    `cached=false`.
 2. If the passages don't settle it, read the pages they point to with `memory_get`.
