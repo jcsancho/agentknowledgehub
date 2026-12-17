@@ -52,7 +52,7 @@ from pathlib import Path
 import numpy as np
 
 from .fleet import LOCK, Denied, FleetMemory, embed
-from .vault import _inside, is_page_rel, list_pages, page_file, pages_dir, raw_dir, safe_page_file, special_file, vault_dir
+from .vault import NOT_PAGES, _inside, is_page_rel, list_pages, page_file, pages_dir, raw_dir, safe_page_file, special_file, vault_dir
 
 CONFLICT_SIM = 0.80        # default; mcp_bench.py conflicts reports precision/recall per threshold
 DUPLICATE_SIM = 0.97       # a rule this close to an active one is the same rule: support += 1
@@ -797,13 +797,28 @@ class MemoryService:
             out["claude_md"], out["claude_md_default"] = WIKI_RULES, True
         return out
 
+    def _own_page(self, page: str) -> str:
+        """The full path of an own page given by it (kept as it is, the page may not exist yet) or by what a link
+        would say: its file name or the end of its path. Refused when no page, or more than one, has that name."""
+        if is_page_rel(self.root, self.agent, page):
+            return page
+        hits = []
+        if isinstance(page, str):
+            name = self._link_target(page)
+            if f"{name}.md".lower() not in NOT_PAGES:        # "index" is the catalogue, not some folder's index.md
+                hits = self._resolver([r for r, _ in list_pages(self.root, self.agent)])(name)
+        if len(hits) > 1:
+            raise ValueError(f"{page!r} names {len(hits)} pages: {', '.join(hits)}; give the full path")
+        if not hits:
+            raise ValueError(f"not a page: {page!r}; give the path wiki/<folder>/<slug>.md or the name of a page you have")
+        return hits[0]
+
     def page_patch(self, page: str, old: str, new: str) -> dict:
         """Replace one exact, unique passage of an own page (like an editor's find-and-replace). Line endings and
         bytes outside the passage are kept as they are."""
         if not old:
             raise ValueError("old must be a non-empty exact passage")
-        if not is_page_rel(self.root, self.agent, page):
-            raise ValueError(f"not a page: {page}")
+        page = self._own_page(page)
         with LOCK:
             p = safe_page_file(self.root, self.agent, page)
             if not p.is_file():
@@ -868,8 +883,7 @@ class MemoryService:
         if not isinstance(line, str) or len(line.strip().splitlines()) != 1:
             raise ValueError("line must be exactly one line")
         line = line.strip()
-        if not is_page_rel(self.root, self.agent, page):
-            raise ValueError(f"not a page: {page}")
+        page = self._own_page(page)
         rels = [r for r, _ in list_pages(self.root, self.agent)]
         if page not in rels:
             rels.append(page)
@@ -910,7 +924,7 @@ class MemoryService:
                 lines.insert(at, line)
                 status = "added"
             self._write_lines(f, lines, nl)
-            return {"status": status, "line": (hits[0] if hits else at) + 1,
+            return {"status": status, "page": page, "line": (hits[0] if hits else at) + 1,
                     "file": f.relative_to(vault_dir(self.root, self.agent)).as_posix()}
 
     def log_append(self, entry: str) -> dict:

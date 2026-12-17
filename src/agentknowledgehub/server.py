@@ -351,13 +351,15 @@ def build(root: Path, tokens: dict[str, str] | None = None, port: int | None = N
 
     @mcp.tool()
     def page_patch(page: str, old: str, new: str) -> dict:
-        """Replace one exact passage of one of your pages (old must occur exactly once). Searchable at once."""
+        """Replace one exact passage of one of your pages (old must occur exactly once). Searchable at once.
+        page is its path ("wiki/ideas/heron.md") or its name ("heron") if only one page has it."""
         with refusals():
             return svc().page_patch(page, old, new)
 
     @mcp.tool()
     def index_update(page: str, line: str, section: str = "") -> dict:
-        """Add or replace your index.md line for a page. The line must contain [[<page-slug>]]; an existing line
+        """Add or replace your index.md line for a page (its path, "wiki/ideas/heron.md", or its name, "heron", if
+        only one page has it). The line must contain [[<page-slug>]]; an existing line
         with that link is replaced (also inside a > callout), else it is added at the end of `section` (heading text).
         For a new page always pass `section`: without it the line goes to the end of the file, often the wrong
         section. Read the headings with wiki_rules first."""
