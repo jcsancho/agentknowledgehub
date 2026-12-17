@@ -798,13 +798,13 @@ class MemoryService:
         return out
 
     def _own_page(self, page: str) -> str:
-        """The full path of an own page given by it (kept as it is, the page may not exist yet) or by what a link
-        would say: its file name or the end of its path. Refused when no page, or more than one, has that name."""
+        """The full path of an own page given by it (kept as it is, the page may not exist yet) or by its file
+        name or the end of its path, matched as links are. Refused when no page, or more than one, has that name."""
         if is_page_rel(self.root, self.agent, page):
             return page
         hits = []
         if isinstance(page, str):
-            name = self._link_target(page)
+            name = re.sub(r"\A(?i:wiki/)|(?i:\.md)\Z", "", page)    # literal: "c#" is c#.md, not c.md#heading
             if f"{name}.md".lower() not in NOT_PAGES:        # "index" is the catalogue, not some folder's index.md
                 hits = self._resolver([r for r, _ in list_pages(self.root, self.agent)])(name)
         if len(hits) > 1:

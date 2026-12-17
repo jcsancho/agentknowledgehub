@@ -57,3 +57,16 @@ def test_other_names_are_still_refused(svc, bad):
 
 def test_full_path_of_an_unwritten_page_still_gets_an_index_line(svc):
     assert svc.index_update("wiki/new/wren.md", "- [[wren]] — soon")["page"] == "wiki/new/wren.md"
+
+
+def test_name_is_read_literally_not_as_link_syntax(svc):
+    d = svc.root / "me" / "wiki" / "notes"
+    (d / "c.md").write_text("# C\n\nold words\n")
+    with pytest.raises(ValueError, match="not a page"):
+        svc.page_patch("c#", "old words", "new words")
+    (d / "c#.md").write_text("# C sharp\n\nold words\n")
+    assert svc.page_patch("c#", "old words", "new words")["page"] == "wiki/notes/c#.md"
+    for bad in ("c|x", "c\\", "c#intro"):
+        with pytest.raises(ValueError, match="not a page"):
+            svc.page_patch(bad, "old words", "new words")
+    assert "old words" in (d / "c.md").read_text()
